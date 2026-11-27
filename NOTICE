@@ -1,0 +1,31 @@
+DSA Optimized - Copyright Notice
+================================
+
+This repository is a derivative work of:
+
+  Daily Stock Analysis (DSA)
+  https://github.com/ZhuLinsen/daily_stock_analysis
+  MIT License
+  Copyright (c) 2026 ZhuLinsen
+
+The upstream MIT license text is retained verbatim in LICENSE and must be
+included in all copies or substantial portions of the Software.
+
+Optimizations and modifications contained in this repository:
+
+  Copyright (c) 2026 hn-hjp
+  Licensed under the MIT License (same terms as the upstream project).
+
+Third-party components:
+
+  AlphaSift - Apache License 2.0
+  https://github.com/ZhuLinsen/alphasift
+  Referenced revision 9f522747caafd3c0b1ddb7e14d5cf44c8580b6cf
+  See THIRD_PARTY_NOTICES.md and src/services/screening/LICENSE.
+
+Citation and upstream attribution requirements:
+  See UPSTREAM.md and CITATION.cff.
+
+This is an unofficial derivative work. It is not endorsed by, sponsored by,
+or affiliated with the upstream author. Provided "AS IS", without warranty
+of any kind; not investment advice.
