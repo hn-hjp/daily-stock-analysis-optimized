@@ -16,6 +16,7 @@ from typing import Optional, List, Dict, Any
 import pandas as pd
 from sqlalchemy import and_, desc, select
 
+from src.core import price_adjustment as pa
 from src.storage import DatabaseManager, StockDaily
 
 logger = logging.getLogger(__name__)
@@ -159,12 +160,30 @@ class StockRepository:
             ).scalar_one_or_none()
             return row
 
-    def get_forward_bars(self, *, code: str, analysis_date: date, eval_window_days: int) -> List[StockDaily]:
-        """Return forward daily bars after analysis_date, up to eval_window_days."""
+    def get_forward_bars(
+        self,
+        *,
+        code: str,
+        analysis_date: date,
+        eval_window_days: int,
+        price_adjustment: Optional[str] = None,
+    ) -> List[StockDaily]:
+        """Return forward daily bars after analysis_date, up to eval_window_days.
+
+        ``price_adjustment`` 由调用方按锚点 bar 的口径传入；收益计算的
+        ``start_price`` 来自锚点 bar，forward bars 必须与其同口径，否则
+        复权口径切换点会被误算为真实涨跌。``None`` 保持改动前行为。
+        """
+        conditions = [StockDaily.code == code, StockDaily.date > analysis_date]
+        if price_adjustment is not None:
+            conditions.append(
+                StockDaily.price_adjustment
+                == pa.normalize_adjustment(price_adjustment)
+            )
         with self.db.get_session() as session:
             rows = session.execute(
                 select(StockDaily)
-                .where(and_(StockDaily.code == code, StockDaily.date > analysis_date))
+                .where(and_(*conditions))
                 .order_by(StockDaily.date)
                 .limit(eval_window_days)
             ).scalars().all()

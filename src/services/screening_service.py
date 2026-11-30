@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -50,8 +51,8 @@ DSA_PRE_RANK_CONTEXT_MAX_CANDIDATES = 3
 DSA_SCREENING_LLM_CANDIDATE_MULTIPLIER = 2
 DSA_SCREENING_LLM_MAX_CANDIDATES = 12
 DSA_SCREENING_DAILY_FETCH_RETRIES = 3
-DSA_SCREENING_SNAPSHOT_SOURCE_PRIORITY = "sina,efinance,akshare_em,em_datacenter"
-DSA_SCREENING_SNAPSHOT_SOURCE_PRIORITY_WITH_TUSHARE = "tushare,sina,efinance,akshare_em,em_datacenter"
+DSA_SCREENING_SNAPSHOT_SOURCE_PRIORITY = "fuyao,sina,efinance,akshare_em,em_datacenter"
+DSA_SCREENING_SNAPSHOT_SOURCE_PRIORITY_WITH_TUSHARE = "fuyao,tushare,sina,efinance,akshare_em,em_datacenter"
 DSA_SCREENING_CANDIDATE_CONTEXT_PROVIDERS = "news,fund_flow,announcement,quote"
 DSA_SCREENING_DATA_DIR = Path("data") / "screening"
 DSA_SCREENING_HOTSPOT_CACHE_PATH = DSA_SCREENING_DATA_DIR / "hotspots.json"
@@ -83,6 +84,9 @@ DSA_SCREENING_HOTSPOT_CONNECTIVITY_ERROR_MARKERS = (
 _DSA_FETCHER_MANAGER_LOCK = threading.RLock()
 _DSA_FETCHER_MANAGER: Any = None
 _FUNDAMENTAL_BLOCKS = ("valuation", "growth", "earnings", "institution", "capital_flow", "boards")
+# Sentinel: distinguish "no quote supplied" from "quote fetch already failed".
+# DataFetcherManager uses an equivalent sentinel for its realtime_quote kwarg.
+_FUNDAMENTAL_REALTIME_QUOTE_UNSET = object()
 _SCREENING_LITELLM_COMPLETION_ROUTES: ContextVar[Optional[Tuple[Dict[str, Any], ...]]] = ContextVar(
     "screening_litellm_completion_routes",
     default=None,
@@ -3422,9 +3426,36 @@ def get_dsa_realtime_quote(stock_code: str) -> Dict[str, Any]:
     return _remove_non_finite_json_values(payload if isinstance(payload, dict) else {})
 
 
-def get_dsa_fundamental_context(stock_code: str) -> Dict[str, Any]:
+def _as_realtime_quote_view(quote: Dict[str, Any]) -> Any:
+    """Adapt the normalized quote dict to the manager's attribute contract.
+
+    ``DataFetcherManager.get_fundamental_context`` reads valuation fields with
+    ``getattr(quote, "pe_ratio", None)``. The screening payload stores a plain
+    dict (``UnifiedRealtimeQuote.to_dict()``), whose keys are the same field
+    names. Reusing it avoids a second network round-trip and guarantees the
+    valuation block describes the exact same price snapshot as the candidate.
+    """
+    if not isinstance(quote, dict) or not quote:
+        return None
+    return SimpleNamespace(**{str(key): value for key, value in quote.items()})
+
+
+def get_dsa_fundamental_context(
+    stock_code: str,
+    *,
+    realtime_quote: Any = _FUNDAMENTAL_REALTIME_QUOTE_UNSET,
+) -> Dict[str, Any]:
+    """Fetch fundamental context, optionally reusing an already fetched quote.
+
+    When ``realtime_quote`` is omitted the manager keeps its standalone
+    behaviour (it fetches valuation data itself). Callers that already hold a
+    quote must pass it so one candidate consumes one price snapshot per run.
+    """
     manager = _get_dsa_fetcher_manager()
-    context = manager.get_fundamental_context(stock_code, budget_seconds=4.0)
+    kwargs: Dict[str, Any] = {}
+    if realtime_quote is not _FUNDAMENTAL_REALTIME_QUOTE_UNSET:
+        kwargs["realtime_quote"] = realtime_quote
+    context = manager.get_fundamental_context(stock_code, budget_seconds=4.0, **kwargs)
     return _compact_fundamental_context(_remove_non_finite_json_values(_to_plain(context)))
 
 
@@ -3672,7 +3703,19 @@ def _build_dsa_candidate_context(
 
     if include_fundamentals and not fundamentals:
         try:
-            fundamentals = get_dsa_fundamental_context(code)
+            if quote:
+                # One candidate, one price snapshot: the valuation block must
+                # describe the same quote that is exposed to scoring/LLM/output.
+                # Otherwise get_fundamental_context silently fetches the quote
+                # again (base.py valuation branch), seconds later.
+                fundamentals = get_dsa_fundamental_context(
+                    code,
+                    realtime_quote=_as_realtime_quote_view(quote),
+                )
+            else:
+                # The first quote fetch failed; keep the manager's standalone
+                # retry so a transient failure does not lose valuation data.
+                fundamentals = get_dsa_fundamental_context(code)
         except Exception as exc:  # noqa: BLE001
             warnings.append(f"fundamental_context_failed: {exc}")
             fundamentals = {}

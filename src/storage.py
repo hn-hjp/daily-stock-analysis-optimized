@@ -61,6 +61,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from src.agent.provider_trace import PROVIDER_TRACE_RETENTION_LIMIT
 from src.agent.tools.execution import TOOL_CANCEL_EVENT, is_tool_cancellation_requested
 from src.config import get_config
+from src.core import price_adjustment as pa
 from src.core.stock_execution_context import get_current_stock_cancellation, is_current_stock_cancelled
 from src.schemas.decision_profile import extract_legacy_decision_profile
 from src.utils.sniper_points import extract_sniper_points, parse_sniper_value
@@ -140,6 +141,17 @@ class StockDaily(Base):
     # 数据来源
     data_source = Column(String(50))  # 记录数据来源（如 AkshareFetcher）
 
+    # 复权口径：forward(前复权) / backward(后复权) / none(不复权) / unknown。
+    # 不同口径的 OHLC 不可混用；按 (code, date) upsert 时由写入守卫校验。
+    # 可空：存量行由自愈式迁移按 data_source 回填，无法判定的标 unknown。
+    price_adjustment = Column(String(16), nullable=True)
+
+    # A4: ingestion batch identity. All bars written by one
+    # ``save_daily_data`` call share the same id, so a read window can detect
+    # that it was assembled from different data vintages. Older rows are
+    # backfilled with a deterministic legacy id by the self-healing migration.
+    source_batch_id = Column(String(64), nullable=True, index=True)
+
     # canonical_id：Phase 1 前缀格式的稳定分析目标键（如 sh000300 / sh600519 / AAPL）。
     # Expand-Contract PR2：仅加列 + 双写，读路径仍用 ``code`` 列；PR3/PR4 再切读路径。
     # 可空：存量行由自愈式迁移 backfill；新写由 ``save_daily_data`` 推导或显式传入。
@@ -178,6 +190,8 @@ class StockDaily(Base):
             'ma20': self.ma20,
             'volume_ratio': self.volume_ratio,
             'data_source': self.data_source,
+            'price_adjustment': self.price_adjustment,
+            'source_batch_id': self.source_batch_id,
             'canonical_id': self.canonical_id,
         }
 
@@ -415,6 +429,38 @@ class MarketSentimentSnapshot(Base):
     created_at = Column(DateTime, nullable=False, default=utc_naive_now)
 
 
+class MarketLightDailySnapshot(Base):
+    """P2: one deterministic Market Light fact snapshot per region and session.
+
+    This is evidence only. It is never read by scoring, screening or trading.
+    """
+
+    __tablename__ = "market_light_daily_snapshots"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    region = Column(String(16), nullable=False, index=True)
+    trade_date = Column(Date, nullable=False, index=True)
+    source = Column(String(64), nullable=False, default="market_light_deterministic_v1")
+    payload = Column(Text, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=utc_naive_now)
+
+    __table_args__ = (
+        UniqueConstraint(
+            "region", "trade_date", "source",
+            name="uix_market_light_region_date_source",
+        ),
+    )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "region": self.region,
+            "trade_date": self.trade_date.isoformat() if self.trade_date else None,
+            "source": self.source,
+            "payload": json.loads(self.payload) if self.payload else {},
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
 class BacktestResult(Base):
     """单条分析记录的回测结果。"""
 
@@ -535,6 +581,256 @@ class BacktestSummary(Base):
             'engine_version',
             name='uix_backtest_summary_scope_code_window_version',
         ),
+    )
+
+
+class BacktestEvidence(Base):
+    """A2: lightweight reproducibility evidence for one backtest run.
+
+    Additive table only — ``backtest_results`` / ``backtest_summaries`` are
+    untouched, and a missing evidence row never breaks result display.
+    Borrowed design from tick-stock-panel ``backtest/evidence.py`` (four
+    fingerprint classes + explicit limitations), without the full
+    truncate/perturb/repeat look-ahead recomputation.
+    """
+
+    __tablename__ = 'backtest_evidence'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    run_id = Column(String(64), nullable=False, unique=True, index=True)
+    created_at = Column(DateTime, default=datetime.now, index=True)
+
+    eval_window_days = Column(Integer)
+    engine_version = Column(String(16))
+    processed = Column(Integer, default=0)
+    saved = Column(Integer, default=0)
+    completed = Column(Integer, default=0)
+    insufficient = Column(Integer, default=0)
+    errors = Column(Integer, default=0)
+
+    data_sha256 = Column(String(64))
+    config_sha256 = Column(String(64))
+    code_sha256 = Column(String(64))
+    runtime_sha256 = Column(String(64))
+    reproducibility_sha256 = Column(String(64))
+
+    bar_count = Column(Integer, default=0)
+    date_range_start = Column(String(10))
+    date_range_end = Column(String(10))
+    limitations_json = Column(Text)
+    details_json = Column(Text)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "eval_window_days": self.eval_window_days,
+            "engine_version": self.engine_version,
+            "processed": self.processed,
+            "saved": self.saved,
+            "completed": self.completed,
+            "insufficient": self.insufficient,
+            "errors": self.errors,
+            "fingerprints": {
+                "data_sha256": self.data_sha256,
+                "config_sha256": self.config_sha256,
+                "code_sha256": self.code_sha256,
+                "runtime_sha256": self.runtime_sha256,
+                "reproducibility_sha256": self.reproducibility_sha256,
+            },
+            "data_snapshot": {
+                "bar_count": self.bar_count,
+                "date_range_start": self.date_range_start,
+                "date_range_end": self.date_range_end,
+            },
+            "limitations": json.loads(self.limitations_json) if self.limitations_json else [],
+            "details": json.loads(self.details_json) if self.details_json else {},
+        }
+
+
+class AdjFactor(Base):
+    """A4: cumulative adjustment factors, one row per code/date.
+
+    Additive table only. Factors come from an explicit Tushare fetch; DSA
+    never derives or invents them, so a missing factor fails closed.
+    """
+
+    __tablename__ = 'adj_factor'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(16), nullable=False, index=True)
+    date = Column(Date, nullable=False, index=True)
+    factor = Column(Float, nullable=False)
+    source = Column(String(32), nullable=True)
+    fetched_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('code', 'date', name='uix_adj_factor_code_date'),
+    )
+
+
+class DataSourceHealth(Base):
+    """P0: persistent, queryable record of provider attempts.
+
+    Additive only: one row per provider run recorded by the fail-open global
+    sink in ``record_provider_run``. Never used as an input to analysis.
+    """
+
+    __tablename__ = 'data_source_health'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    trace_id = Column(String(64), nullable=True, index=True)
+    data_type = Column(String(48), nullable=False, index=True)
+    provider = Column(String(64), nullable=False, index=True)
+    operation = Column(String(64), nullable=False)
+    success = Column(Boolean, nullable=False)
+    latency_ms = Column(Integer, nullable=True)
+    record_count = Column(Integer, nullable=True)
+    error_type = Column(String(64), nullable=True)
+    error_message = Column(Text, nullable=True)
+    fallback_from = Column(String(64), nullable=True)
+    fallback_to = Column(String(64), nullable=True)
+    cache_hit = Column(Boolean, nullable=True)
+    stale_seconds = Column(Integer, nullable=True)
+    details_json = Column(Text, nullable=True)
+    checked_at = Column(DateTime, default=datetime.now, nullable=False, index=True)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "trace_id": self.trace_id,
+            "data_type": self.data_type,
+            "provider": self.provider,
+            "operation": self.operation,
+            "success": bool(self.success),
+            "latency_ms": self.latency_ms,
+            "record_count": self.record_count,
+            "error_type": self.error_type,
+            "error_message": self.error_message,
+            "fallback_from": self.fallback_from,
+            "fallback_to": self.fallback_to,
+            "cache_hit": self.cache_hit,
+            "stale_seconds": self.stale_seconds,
+            "details": json.loads(self.details_json) if self.details_json else {},
+            "checked_at": self.checked_at.isoformat() if self.checked_at else None,
+        }
+
+
+class DividendEvent(Base):
+    """P1: candidate corporate-action facts from Tushare ``dividend``.
+
+    Observational only. Nothing applies these events to portfolio P&L or
+    backtest fills; the engine still declares dividends/splits unmodelled.
+    """
+
+    __tablename__ = 'dividend_event'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(16), nullable=False, index=True)
+    end_date = Column(Date, nullable=True)
+    ann_date = Column(Date, nullable=True)
+    ex_date = Column(Date, nullable=True, index=True)
+    record_date = Column(Date, nullable=True)
+    pay_date = Column(Date, nullable=True)
+    div_proc = Column(String(32), nullable=True)
+    cash_dividend_per_share = Column(Float, nullable=True)
+    stock_dividend_per_share = Column(Float, nullable=True)
+    source = Column(String(32), nullable=True)
+    source_batch_id = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint(
+            'code', 'end_date', 'ann_date', 'div_proc',
+            name='uix_dividend_event_code_end_ann_proc',
+        ),
+    )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "code": self.code,
+            "end_date": self.end_date.isoformat() if self.end_date else None,
+            "ann_date": self.ann_date.isoformat() if self.ann_date else None,
+            "ex_date": self.ex_date.isoformat() if self.ex_date else None,
+            "record_date": self.record_date.isoformat() if self.record_date else None,
+            "pay_date": self.pay_date.isoformat() if self.pay_date else None,
+            "div_proc": self.div_proc,
+            "cash_dividend_per_share": self.cash_dividend_per_share,
+            "stock_dividend_per_share": self.stock_dividend_per_share,
+            "source": self.source,
+            "source_batch_id": self.source_batch_id,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class CrossSourceCheck(Base):
+    """P2: same-basis cross-source close-price check (evidence only).
+
+    Completes report 16.4's third P2 item. Only bars whose
+    ``price_adjustment == 'none'`` are compared against the fuyao raw (also
+    ``adjust=none``) close. A divergence is recorded and fails closed: this
+    table never rewrites stock_daily, never feeds scoring, screening or fills.
+    """
+
+    __tablename__ = 'cross_source_checks'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(10), nullable=False, index=True)
+    trade_date = Column(Date, nullable=False, index=True)
+    local_adjustment = Column(String(16), nullable=False)
+    local_close = Column(Float, nullable=True)
+    reference_close = Column(Float, nullable=True)
+    deviation_pct = Column(Float, nullable=True)
+    threshold_pct = Column(Float, nullable=False)
+    status = Column(String(24), nullable=False, index=True)
+    reason = Column(String(255), nullable=True)
+    reference_source = Column(String(64), nullable=False, index=True)
+    run_id = Column(String(64), nullable=True, index=True)
+    created_at = Column(DateTime, nullable=False, default=utc_naive_now)
+
+    __table_args__ = (
+        UniqueConstraint(
+            'code', 'trade_date', 'reference_source',
+            name='uix_cross_source_code_date_ref',
+        ),
+    )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "code": self.code,
+            "trade_date": self.trade_date.isoformat() if self.trade_date else None,
+            "local_adjustment": self.local_adjustment,
+            "local_close": self.local_close,
+            "reference_close": self.reference_close,
+            "deviation_pct": self.deviation_pct,
+            "threshold_pct": self.threshold_pct,
+            "status": self.status,
+            "reason": self.reason,
+            "reference_source": self.reference_source,
+            "run_id": self.run_id,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+        }
+
+
+class PortfolioGuardianBaseline(Base):
+    """B1 guardian: advisory baseline snapshot, never used as a weight input."""
+
+    __tablename__ = 'portfolio_guardian_baseline'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(16), nullable=False, index=True)
+    strategy = Column(String(32), nullable=False)
+    params_json = Column(Text)
+    metrics_json = Column(Text)
+    data_sha256 = Column(String(64))
+    baseline_bar_count = Column(Integer, default=0)
+    published_at = Column(DateTime, default=datetime.now, index=True)
+
+    __table_args__ = (
+        UniqueConstraint('code', 'strategy', name='uix_guardian_code_strategy'),
     )
 
 
@@ -1469,6 +1765,9 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             self._ensure_llm_usage_telemetry_columns()
             self._ensure_decision_signal_profile_schema()
             self._ensure_stock_daily_canonical_id()
+            self._ensure_stock_daily_price_adjustment()
+            self._ensure_stock_daily_source_batch_id()
+            self._ensure_adj_factor_provenance()
             self._ensure_intelligence_item_scope_values()
             self._ensure_schema_migration_record()
             self._ensure_intelligence_items_unique_index()
@@ -1892,6 +2191,406 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 f"expected=['canonical_id'] "
                 f"actual={actual_indexes.get('ix_stock_daily_canonical_id')}"
             )
+
+    def _ensure_stock_daily_price_adjustment(self) -> None:
+        """Self-healing migration: add + backfill ``stock_daily.price_adjustment``.
+
+        Expand-Contract（与 ``_ensure_stock_daily_canonical_id`` 同范式）：
+
+        1. SQLite-only（非 SQLite 引擎的新表由 ``Base.metadata.create_all``
+           直接带列；存量表如需加列由运维执行同语义 DDL）。
+        2. inspect() 判断表/列是否已存在（幂等）。
+        3. ``ALTER TABLE ... ADD COLUMN price_adjustment VARCHAR(16)``（nullable）。
+        4. 按 ``data_source`` 把存量行回填为有源码依据的口径；无法判定的源
+           一律标 ``unknown``，绝不猜测。
+        5. 建普通索引，供读路径按口径过滤。
+
+        ``(code, date)`` 唯一约束 ``uix_code_date`` 不变，所有既有读路径
+        默认行为不变。
+        """
+        if not self._is_sqlite_engine:
+            return
+        inspector = inspect(self._engine)
+        if not inspector.has_table(StockDaily.__tablename__):
+            return
+
+        try:
+            existing = {
+                column["name"]
+                for column in inspector.get_columns(StockDaily.__tablename__)
+            }
+        except Exception as exc:
+            logger.error(
+                "[StockDaily] failed to inspect price_adjustment column; "
+                "migration cannot continue safely: %s",
+                exc,
+            )
+            raise
+
+        if "price_adjustment" not in existing:
+            try:
+                with self._engine.begin() as connection:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE {StockDaily.__tablename__} "
+                        "ADD COLUMN price_adjustment VARCHAR(16)"
+                    )
+            except OperationalError as exc:
+                if not self._is_sqlite_duplicate_column_error(exc, "price_adjustment"):
+                    raise
+
+        self._backfill_stock_daily_price_adjustment()
+
+        with self._engine.begin() as connection:
+            connection.exec_driver_sql(
+                f"CREATE INDEX IF NOT EXISTS ix_stock_daily_price_adjustment "
+                f"ON {StockDaily.__tablename__} (price_adjustment)"
+            )
+
+        # B3: the success path used to be completely silent (see report 11.5).
+        # Emit a boot-time summary so mixed/uncertain data is visible in logs.
+        try:
+            report = self.get_stock_daily_integrity_report()
+            logger.info(
+                "[StockDaily] price_adjustment migration OK: status=%s "
+                "total=%s counts=%s null_rows=%s mixed_codes=%s%s index=%s",
+                report.get("status"),
+                report.get("total_rows"),
+                report.get("price_adjustment_counts"),
+                report.get("null_price_adjustment_rows"),
+                report.get("mixed_codes", [])[:10],
+                " (+%s more)" % (report["mixed_code_count"] - 10)
+                if report.get("mixed_code_count", 0) > 10
+                else "",
+                report.get("index_present"),
+            )
+        except Exception as exc:  # noqa: BLE001 - diagnostics must never block boot
+            logger.warning(
+                "[StockDaily] migration OK but integrity report failed: %s", exc
+            )
+
+    def get_stock_daily_integrity_report(self) -> Dict[str, Any]:
+        """Read-only diagnostics for the daily-bar price-adjustment state (B3).
+
+        Returns counts, NULL rows, mixed-adjustment codes, index presence and
+        a coarse ``status`` (``clean / issues / uncertain / empty``). Never
+        writes to the database and never raises on a legacy/unmigrated schema.
+        """
+        report: Dict[str, Any] = {
+            "checked_at": datetime.now().isoformat(timespec="seconds"),
+            "status": "uncertain",
+            "total_rows": 0,
+            "price_adjustment_counts": {},
+            "null_price_adjustment_rows": 0,
+            "mixed_codes": [],
+            "mixed_code_count": 0,
+            "index_present": False,
+            "recent_trading_dates": [],
+            "codes_missing_recent_bars": {},
+            "distinct_source_batches": 0,
+            "unlabelled_batch_rows": 0,
+            "notes": [],
+        }
+        try:
+            inspector = inspect(self._engine)
+            if not inspector.has_table(StockDaily.__tablename__):
+                report["notes"].append("stock_daily 表不存在")
+                return report
+            columns = {c["name"] for c in inspector.get_columns(StockDaily.__tablename__)}
+            has_batch_column = "source_batch_id" in columns
+            if not has_batch_column:
+                report["notes"].append("source_batch_id 列尚未迁移")
+            if "price_adjustment" not in columns:
+                report["notes"].append("price_adjustment 列尚未迁移")
+                return report
+
+            with self._engine.connect() as connection:
+                total = int(
+                    connection.execute(
+                        text(f"SELECT COUNT(*) FROM {StockDaily.__tablename__}")
+                    ).scalar()
+                    or 0
+                )
+                report["total_rows"] = total
+                counts: Dict[str, int] = {}
+                for marker, count in connection.execute(
+                    text(
+                        f"SELECT price_adjustment, COUNT(*) "
+                        f"FROM {StockDaily.__tablename__} GROUP BY 1"
+                    )
+                ).all():
+                    key = pa.normalize_adjustment(marker)
+                    counts[key] = counts.get(key, 0) + int(count)
+                report["price_adjustment_counts"] = dict(sorted(counts.items()))
+                if has_batch_column:
+                    report["distinct_source_batches"] = int(
+                        connection.execute(
+                            text(
+                                f"SELECT COUNT(DISTINCT source_batch_id) "
+                                f"FROM {StockDaily.__tablename__} "
+                                "WHERE source_batch_id IS NOT NULL"
+                            )
+                        ).scalar()
+                        or 0
+                    )
+                    report["unlabelled_batch_rows"] = int(
+                        connection.execute(
+                            text(
+                                f"SELECT COUNT(*) FROM {StockDaily.__tablename__} "
+                                "WHERE source_batch_id IS NULL"
+                            )
+                        ).scalar()
+                        or 0
+                    )
+                report["null_price_adjustment_rows"] = int(
+                    connection.execute(
+                        text(
+                            f"SELECT COUNT(*) FROM {StockDaily.__tablename__} "
+                            "WHERE price_adjustment IS NULL"
+                        )
+                    ).scalar()
+                    or 0
+                )
+                mixed_rows = connection.execute(
+                    text(
+                        f"SELECT code, COUNT(DISTINCT price_adjustment) AS n "
+                        f"FROM {StockDaily.__tablename__} "
+                        "WHERE price_adjustment IN ('forward','backward','none') "
+                        "GROUP BY code HAVING n > 1 ORDER BY code"
+                    )
+                ).all()
+                report["mixed_codes"] = [str(row[0]) for row in mixed_rows]
+                report["mixed_code_count"] = len(report["mixed_codes"])
+                if self._is_sqlite_engine:
+                    report["index_present"] = (
+                        connection.execute(
+                            text(
+                                "SELECT 1 FROM sqlite_master WHERE type='index' "
+                                "AND name='ix_stock_daily_price_adjustment'"
+                            )
+                        ).scalar()
+                        is not None
+                    )
+                else:
+                    report["index_present"] = "ix_stock_daily_price_adjustment" in {
+                        idx["name"]
+                        for idx in inspector.get_indexes(StockDaily.__tablename__)
+                    }
+
+                # Coarse gap check against the global (not exchange) calendar:
+                # only codes that already have a bar inside the window count.
+                recent_dates = [
+                    str(row[0])[:10]
+                    for row in connection.execute(
+                        text(
+                            f"SELECT DISTINCT date FROM {StockDaily.__tablename__} "
+                            "ORDER BY date DESC LIMIT 7"
+                        )
+                    ).all()
+                ]
+                report["recent_trading_dates"] = recent_dates
+                if recent_dates:
+                    placeholders = ", ".join(f":d{i}" for i in range(len(recent_dates)))
+                    params = {f"d{i}": value for i, value in enumerate(recent_dates)}
+                    per_code = connection.execute(
+                        text(
+                            f"SELECT code, COUNT(DISTINCT date) AS n "
+                            f"FROM {StockDaily.__tablename__} "
+                            f"WHERE date IN ({placeholders}) GROUP BY code"
+                        ),
+                        params,
+                    ).all()
+                    report["codes_missing_recent_bars"] = {
+                        str(code): len(recent_dates) - int(count)
+                        for code, count in per_code
+                        if int(count) < len(recent_dates)
+                    }
+
+            if total == 0:
+                report["status"] = "empty"
+            elif (
+                report["null_price_adjustment_rows"] == 0
+                and report["mixed_code_count"] == 0
+                and report["index_present"]
+                and has_batch_column
+                and report["unlabelled_batch_rows"] == 0
+            ):
+                report["status"] = "clean"
+            else:
+                report["status"] = "issues"
+            return report
+        except Exception as exc:  # noqa: BLE001 - diagnostics is best-effort
+            report["notes"].append(f"{type(exc).__name__}: {exc}")
+            return report
+
+    def _ensure_stock_daily_source_batch_id(self) -> None:
+        """A4 self-healing migration: add + backfill ``source_batch_id``.
+
+        Expand-Contract, same pattern as ``_ensure_stock_daily_price_adjustment``.
+        Historic rows get a deterministic ``legacy:<source>:<adjustment>`` id
+        instead of NULL, so a mixed window can always be detected. New writes
+        carry a content-derived batch id (see ``save_daily_data``).
+        """
+        if not self._is_sqlite_engine:
+            return
+        inspector = inspect(self._engine)
+        table = StockDaily.__tablename__
+        if not inspector.has_table(table):
+            return
+        existing = {c["name"] for c in inspector.get_columns(table)}
+        if "source_batch_id" not in existing:
+            try:
+                with self._engine.begin() as connection:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE {table} ADD COLUMN source_batch_id VARCHAR(64)"
+                    )
+            except OperationalError as exc:
+                if not self._is_sqlite_duplicate_column_error(exc, "source_batch_id"):
+                    raise
+        with self._engine.begin() as connection:
+            connection.execute(
+                text(
+                    f"UPDATE {table} SET source_batch_id = "
+                    "'legacy:' || COALESCE(data_source, 'unknown') || ':' || "
+                    "COALESCE(price_adjustment, 'unknown') "
+                    "WHERE source_batch_id IS NULL"
+                )
+            )
+            connection.exec_driver_sql(
+                f"CREATE INDEX IF NOT EXISTS ix_stock_daily_source_batch_id "
+                f"ON {table} (source_batch_id)"
+            )
+            distinct_batches = int(
+                connection.execute(
+                    text(
+                        f"SELECT COUNT(DISTINCT source_batch_id) FROM {table} "
+                        "WHERE source_batch_id IS NOT NULL"
+                    )
+                ).scalar()
+                or 0
+            )
+            unlabelled = int(
+                connection.execute(
+                    text(
+                        f"SELECT COUNT(*) FROM {table} WHERE source_batch_id IS NULL"
+                    )
+                ).scalar()
+                or 0
+            )
+        logger.info(
+            "[StockDaily] source_batch_id migration OK: distinct_batches=%s "
+            "unlabelled_rows=%s index=ix_stock_daily_source_batch_id",
+            distinct_batches,
+            unlabelled,
+        )
+
+    def _ensure_adj_factor_provenance(self) -> None:
+        """P1 self-healing migration: add source/fetched_at to adj_factor.
+
+        Additive and idempotent. Legacy rows (if any) are labelled
+        ``legacy:unknown`` rather than guessed; missing provenance is a
+        rejection reason in the dynamic price path.
+        """
+        if not self._is_sqlite_engine:
+            return
+        inspector = inspect(self._engine)
+        table = AdjFactor.__tablename__
+        if not inspector.has_table(table):
+            return
+        existing = {c["name"] for c in inspector.get_columns(table)}
+        for column, ddl in (
+            ("source", "VARCHAR(32)"),
+            ("fetched_at", "DATETIME"),
+        ):
+            if column in existing:
+                continue
+            try:
+                with self._engine.begin() as connection:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"
+                    )
+            except OperationalError as exc:
+                if not self._is_sqlite_duplicate_column_error(exc, column):
+                    raise
+        with self._engine.begin() as connection:
+            connection.execute(
+                text(
+                    f"UPDATE {table} SET source = 'legacy:unknown' "
+                    "WHERE source IS NULL"
+                )
+            )
+            connection.exec_driver_sql(
+                f"CREATE INDEX IF NOT EXISTS ix_adj_factor_source "
+                f"ON {table} (source)"
+            )
+            rows = int(
+                connection.execute(
+                    text(f"SELECT COUNT(*) FROM {table}")
+                ).scalar()
+                or 0
+            )
+        logger.info(
+            "[AdjFactor] provenance migration OK: rows=%s index=ix_adj_factor_source",
+            rows,
+        )
+
+    def _backfill_stock_daily_price_adjustment(self) -> None:
+        """按 data_source 幂等回填存量行；未知源标 unknown。"""
+        try:
+            with self._engine.begin() as connection:
+                for source, adjustment in pa.SOURCE_ADJUSTMENT.items():
+                    if adjustment == pa.UNKNOWN:
+                        continue
+                    connection.execute(
+                        text(
+                            f"UPDATE {StockDaily.__tablename__} "
+                            "SET price_adjustment = :adjustment "
+                            "WHERE data_source = :source "
+                            "AND price_adjustment IS NULL"
+                        ),
+                        {"adjustment": adjustment, "source": source},
+                    )
+                connection.execute(
+                    text(
+                        f"UPDATE {StockDaily.__tablename__} "
+                        "SET price_adjustment = :unknown "
+                        "WHERE price_adjustment IS NULL"
+                    ),
+                    {"unknown": pa.UNKNOWN},
+                )
+        except Exception as exc:
+            # 回填失败不阻断启动；下次初始化会再次幂等回填。
+            logger.warning(
+                "[StockDaily] price_adjustment backfill failed; will retry: %s", exc
+            )
+
+    def get_daily_adjustment_profile(self, code: str) -> Dict[str, Any]:
+        """返回某只股票的日线口径分布，供分析/回测读路径判断是否可安全使用。
+
+        ``mixed=True`` 表示同一序列里存在两种以上**明确**口径，此时基于
+        close 计算的 MA / 动量 / 收益都不可直接采信。
+        """
+        with self.get_session() as session:
+            rows = session.execute(
+                select(
+                    StockDaily.price_adjustment,
+                    func.count(StockDaily.id),
+                )
+                .where(StockDaily.code == code)
+                .group_by(StockDaily.price_adjustment)
+            ).all()
+        counts: Dict[str, int] = {}
+        for marker, count in rows:
+            key = pa.normalize_adjustment(marker)
+            counts[key] = counts.get(key, 0) + int(count)
+        known = sorted(k for k in counts if k != pa.UNKNOWN)
+        return {
+            "code": code,
+            "counts": counts,
+            "adjustments": known,
+            "mixed": len(known) > 1,
+            "unknown_rows": counts.get(pa.UNKNOWN, 0),
+            "total_rows": sum(counts.values()),
+        }
 
     def _derive_canonical_id(self, code: str) -> Optional[str]:
         """Derive a Phase 1 ``canonical_id`` for ``code``.
@@ -2544,7 +3243,8 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
     def get_latest_data(
         self, 
         code: str, 
-        days: int = 2
+        days: int = 2,
+        price_adjustment: Optional[str] = None,
     ) -> List[StockDaily]:
         """
         获取最近 N 天的数据
@@ -2554,16 +3254,19 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         Args:
             code: 股票代码
             days: 获取天数
-            
-        Returns:
-            StockDaily 对象列表（按日期降序）
+            price_adjustment: 可选，仅返回指定复权口径的日线
+                （forward / backward / none / unknown）；None 表示不过滤，
+                保持改动前的默认行为。
         """
         with self.get_session() as session:
+            statement = select(StockDaily).where(StockDaily.code == code)
+            if price_adjustment is not None:
+                statement = statement.where(
+                    StockDaily.price_adjustment
+                    == pa.normalize_adjustment(price_adjustment)
+                )
             results = session.execute(
-                select(StockDaily)
-                .where(StockDaily.code == code)
-                .order_by(desc(StockDaily.date))
-                .limit(days)
+                statement.order_by(desc(StockDaily.date)).limit(days)
             ).scalars().all()
             
             return list(results)
@@ -3506,7 +4209,8 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         self, 
         code: str, 
         start_date: date, 
-        end_date: date
+        end_date: date,
+        price_adjustment: Optional[str] = None,
     ) -> List[StockDaily]:
         """
         获取指定日期范围的数据
@@ -3515,31 +4219,71 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             code: 股票代码
             start_date: 开始日期
             end_date: 结束日期
-            
-        Returns:
-            StockDaily 对象列表
+            price_adjustment: 可选，仅返回指定复权口径的日线；
+                None 表示不过滤（默认行为不变）。
+                回测/指标计算应显式指定单一口径，避免跨口径序列。
         """
         with self.get_session() as session:
+            conditions = [
+                StockDaily.code == code,
+                StockDaily.date >= start_date,
+                StockDaily.date <= end_date,
+            ]
+            if price_adjustment is not None:
+                conditions.append(
+                    StockDaily.price_adjustment
+                    == pa.normalize_adjustment(price_adjustment)
+                )
             results = session.execute(
                 select(StockDaily)
-                .where(
-                    and_(
-                        StockDaily.code == code,
-                        StockDaily.date >= start_date,
-                        StockDaily.date <= end_date
-                    )
-                )
+                .where(and_(*conditions))
                 .order_by(StockDaily.date)
             ).scalars().all()
             
             return list(results)
     
+    @staticmethod
+    def _derive_source_batch_id(
+        code: str, data_source: str, adjustment: str, df: pd.DataFrame
+    ) -> str:
+        """A4: content-derived, deterministic ingestion batch id.
+
+        Borrowed design from tick-stock-panel's publication/version journal,
+        reduced to a single column: replaying the same bars yields the same
+        id, while a revised history yields a different one. ``to_dict`` order
+        is normalised by sorting on date so reordered frames are equivalent.
+        """
+        digest = hashlib.sha256()
+        digest.update(f"{code}|{data_source}|{adjustment}|\n".encode("utf-8"))
+        try:
+            rows = sorted(
+                df.to_dict(orient="records"), key=lambda row: str(row.get("date", ""))
+            )
+            for row in rows:
+                fields = (
+                    "date",
+                    "open",
+                    "high",
+                    "low",
+                    "close",
+                    "volume",
+                    "pct_chg",
+                )
+                digest.update(
+                    ("|".join(str(row.get(key, "")) for key in fields) + "\n").encode("utf-8")
+                )
+        except Exception:  # noqa: BLE001 - never let batch labelling break a write
+            digest.update(str(uuid.uuid4()).encode("utf-8"))
+        return "b" + digest.hexdigest()[:24]
+
     def save_daily_data(
         self, 
         df: pd.DataFrame, 
         code: str,
         data_source: str = "Unknown",
         canonical_id: Optional[str] = None,
+        price_adjustment: Optional[str] = None,
+        source_batch_id: Optional[str] = None,
     ) -> int:
         """
         保存日线数据到数据库
@@ -3548,6 +4292,10 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         - 按 `(code, date)` 做批量 UPSERT，已存在记录会覆盖更新
         - 同一批次内若存在重复日期，以最后一条记录为准
         - SQLite 分支按 chunk 写入以避免绑定参数上限
+        - 每批写入都会解析并持久化复权口径 ``price_adjustment``；
+          ``guard`` 策略（默认）下，与存量行**口径不同**的覆盖会被拒绝，
+          避免前复权 / 不复权价格在同一天被静默替换。
+          ``STOCK_DAILY_ADJUSTMENT_POLICY=allow`` 可恢复旧行为。
         - ``canonical_id``（Expand-Contract PR2）：显式传入则双写；
           未传（``None``）时用 ``_derive_canonical_id(code)`` 延迟推导
           （裸码恒为 stock canonical，如 ``000300`` -> ``sz000300``；
@@ -3561,13 +4309,30 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             data_source: 数据来源名称
             canonical_id: Phase 1 前缀格式稳定键（如 ``sh000300``）；为 ``None``
                 时自动推导。
+            price_adjustment: 可选，显式指定本批次复权口径；为 ``None`` 时
+                依次取 ``df.attrs["price_adjustment"]``、数据源声明、``data_source`` 映射，
+                仍无法判定则记 ``unknown``。
+            source_batch_id: A4 可选，显式指定本批次标识；为 ``None`` 时按
+                ``code + source + adjustment + 全部 OHLCV 内容`` 生成确定性 id，
+                同一批数据重复写入得到同一 id，可用于复现与证据指纹。
             
         Returns:
-            本次实际新增的记录数（不含更新）
+            本次实际新增的记录数（不含更新；被守卫拒绝的覆盖同样不计入）
         """
         if df is None or df.empty:
             logger.warning(f"Empty data to save, skipping {code}")
             return 0
+
+        # 口径解析必须在 to_dict() 之前完成：DataFrame.attrs 不会随
+        # to_dict(orient="records") 传递，之后就只能靠源名推断了。
+        batch_adjust = pa.resolve_price_adjustment(data_source, df, price_adjustment)
+        policy = pa.current_policy()
+        if batch_adjust == pa.UNKNOWN:
+            logger.warning(
+                "[StockDaily] %s source=%r price adjustment is UNKNOWN; "
+                "bars will be persisted as unknown (no cross-adjustment guard)",
+                code, data_source,
+            )
 
         # D1: canonical_id=None → derive via the Phase 1 parser; on failure
         # degrade to NULL (do NOT raise — read path still uses ``code``).
@@ -3589,6 +4354,9 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 canonical_id = None
 
         now = datetime.now()
+        batch_id = source_batch_id or self._derive_source_batch_id(
+            code, data_source, batch_adjust, df
+        )
         records_by_date: Dict[date, Dict[str, Any]] = {}
         for row in df.to_dict(orient='records'):
             row_date = self._normalize_daily_date(row.get('date'))
@@ -3607,6 +4375,8 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 'ma20': self._normalize_sql_value(row.get('ma20')),
                 'volume_ratio': self._normalize_sql_value(row.get('volume_ratio')),
                 'data_source': data_source,
+                'price_adjustment': batch_adjust,
+                'source_batch_id': batch_id,
                 'canonical_id': canonical_id,
                 'created_at': now,
                 'updated_at': now,
@@ -3619,34 +4389,68 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         batch_dates = list(records_by_date.keys())
 
         def _write(session: Session) -> int:
+            # Cross-adjustment guard: inspect existing rows once, before either
+            # write branch. A row whose marker differs from this batch's marker
+            # must NOT be silently overwritten with differently-adjusted OHLC.
+            existing_markers: Dict[Any, Optional[str]] = {}
+            _COUNT_CHUNK = 500
+            for j in range(0, len(batch_dates), _COUNT_CHUNK):
+                chunk_dates = batch_dates[j : j + _COUNT_CHUNK]
+                if not chunk_dates:
+                    continue
+                existing_markers.update(
+                    (row_date, marker)
+                    for row_date, marker in session.execute(
+                        select(StockDaily.date, StockDaily.price_adjustment).where(
+                            and_(
+                                StockDaily.code == code,
+                                StockDaily.date.in_(chunk_dates),
+                            )
+                        )
+                    ).all()
+                )
+
+            blocked_dates = set()
+            if policy == pa.POLICY_GUARD:
+                blocked_dates = {
+                    row_date
+                    for row_date, marker in existing_markers.items()
+                    if pa.is_conflict(marker, batch_adjust)
+                }
+            if blocked_dates:
+                logger.warning(
+                    "[StockDaily] 复权口径冲突，已拒绝覆盖: code=%s source=%s "
+                    "incoming=%s blocked=%d existing=%s sample_dates=%s policy=%s",
+                    code, data_source, batch_adjust, len(blocked_dates),
+                    sorted({
+                        pa.normalize_adjustment(marker)
+                        for day, marker in existing_markers.items()
+                        if day in blocked_dates
+                    }),
+                    sorted(str(day) for day in blocked_dates)[:3], policy,
+                )
+
+            effective_records = [
+                record for record in records if record['date'] not in blocked_dates
+            ]
+            effective_dates = [record['date'] for record in effective_records]
+            if not effective_records:
+                return 0
+
             if self._is_sqlite_engine:
                 # SQLite has a per-statement bind-parameter limit (commonly 999).
-                # Each record has ~17 columns, so chunk upserts to stay within bounds.
+                # Each record has ~18 columns, so chunk upserts to stay within bounds.
                 _SQLITE_CHUNK = 50
                 # `_run_write_transaction()` opens SQLite writes with
                 # `BEGIN IMMEDIATE`, so existence checks and upsert execute
                 # within one stable write window.
-                existing_dates = set()
-                _COUNT_CHUNK = 500
-                for j in range(0, len(batch_dates), _COUNT_CHUNK):
-                    chunk_dates = batch_dates[j : j + _COUNT_CHUNK]
-                    if not chunk_dates:
-                        continue
-                    existing_dates.update(
-                        session.execute(
-                            select(StockDaily.date).where(
-                                and_(
-                                    StockDaily.code == code,
-                                    StockDaily.date.in_(chunk_dates),
-                                )
-                            )
-                        ).scalars().all()
-                    )
+                existing_dates = set(existing_markers.keys())
                 new_records = [
-                    record for record in records if record['date'] not in existing_dates
+                    record for record in effective_records
+                    if record['date'] not in existing_dates
                 ]
-                for i in range(0, len(records), _SQLITE_CHUNK):
-                    chunk = records[i : i + _SQLITE_CHUNK]
+                for i in range(0, len(effective_records), _SQLITE_CHUNK):
+                    chunk = effective_records[i : i + _SQLITE_CHUNK]
                     stmt = sqlite_insert(StockDaily).values(chunk)
                     excluded = stmt.excluded
                     session.execute(
@@ -3665,6 +4469,8 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                                 'ma20': excluded.ma20,
                                 'volume_ratio': excluded.volume_ratio,
                                 'data_source': excluded.data_source,
+                                'price_adjustment': excluded.price_adjustment,
+                                'source_batch_id': excluded.source_batch_id,
                                 # D1 degrade: never overwrite a previously
                                 # backfilled non-NULL canonical_id with NULL.
                                 'canonical_id': func.coalesce(
@@ -3683,13 +4489,13 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                         select(StockDaily).where(
                             and_(
                                 StockDaily.code == code,
-                                StockDaily.date.in_(batch_dates),
+                                StockDaily.date.in_(effective_dates),
                             )
                         )
                     ).scalars().all()
                 }
                 new_count = 0
-                for record in records:
+                for record in effective_records:
                     existing = existing_rows.get(record['date'])
                     if existing is None:
                         session.add(StockDaily(**record))
@@ -3707,6 +4513,8 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                     existing.ma20 = record['ma20']
                     existing.volume_ratio = record['volume_ratio']
                     existing.data_source = record['data_source']
+                    existing.price_adjustment = record['price_adjustment']
+                    existing.source_batch_id = record['source_batch_id']
                     if record['canonical_id'] is not None:
                         existing.canonical_id = record['canonical_id']
                     existing.updated_at = record['updated_at']
@@ -3761,10 +4569,26 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
             'code': code,
             'date': today_data.date.isoformat(),
             'today': today_data.to_dict(),
+            'price_adjustment': getattr(today_data, 'price_adjustment', None),
         }
         
         if yesterday_data:
             context['yesterday'] = yesterday_data.to_dict()
+            # 相邻两根 bar 口径不同时，price_change_ratio / ma_status 都不可直接采信。
+            # 显式置位并告警，供上层降权或拒绝出结论（不在此处静默改数值）。
+            yesterday_adjust = getattr(yesterday_data, 'price_adjustment', None)
+            if (
+                context['price_adjustment']
+                and yesterday_adjust
+                and context['price_adjustment'] != yesterday_adjust
+            ):
+                context['price_adjustment_mismatch'] = True
+                logger.warning(
+                    "[StockDaily] 复权口径不一致: code=%s %s=%s %s=%s "
+                    "— 涨跌幅与均线形态不可直接采信",
+                    code, today_data.date, context['price_adjustment'],
+                    yesterday_data.date, yesterday_adjust,
+                )
             
             # 计算相比昨日的变化
             if yesterday_data.volume and yesterday_data.volume > 0:

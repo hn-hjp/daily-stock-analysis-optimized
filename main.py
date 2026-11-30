@@ -89,7 +89,7 @@ from datetime import date, datetime, timezone, timedelta
 
 from src.webui_frontend import prepare_webui_frontend_assets
 from src.config import get_config, Config
-from src.logging_config import setup_logging
+from src.logging_config import LOG_DISPLAY_TIMEZONE, setup_logging
 from src.brokers.futu.portfolio import FutuPortfolioError
 from src.core.analysis_run_marker import (
     record_analysis_run_marker,
@@ -1547,7 +1547,10 @@ def start_api_server(host: str, port: int, config: Config) -> None:
     thread = threading.Thread(target=run_server, daemon=True)
     thread.start()
 
-    timeout_seconds = 3.0
+    try:
+        timeout_seconds = max(3.0, float(os.getenv("WEBUI_STARTUP_TIMEOUT_SECONDS", "60")))
+    except (TypeError, ValueError):
+        timeout_seconds = 60.0
     wait_deadline = time.time() + timeout_seconds
     while time.time() < wait_deadline:
         if startup_error:
@@ -1863,7 +1866,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     logger.info("=" * 60)
     logger.info("Daily Stock Analysis System starting")
-    logger.info(f"Run time: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    logger.info(
+        f"Run time: {datetime.now(LOG_DISPLAY_TIMEZONE).strftime('%Y-%m-%d %H:%M:%S')}"
+    )
     logger.info("=" * 60)
 
     # 验证配置

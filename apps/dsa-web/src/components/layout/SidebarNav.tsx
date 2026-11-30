@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Activity, BarChart3, Bell, BriefcaseBusiness, Database, Gauge, Home, LogOut, MessageSquareQuote, Search, Settings2 } from 'lucide-react';
+import { Activity, BarChart3, Bell, BriefcaseBusiness, Database, Gauge, Home, LayoutDashboard, LogOut, MessageSquareQuote, Search, Settings2 } from 'lucide-react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useAgentChatStore } from '../../stores/agentChatStore';
@@ -27,8 +27,9 @@ type NavItem = {
 };
 
 type NavGroup = {
-  key: 'research' | 'portfolio' | 'system';
-  labelKey: UiTextKey;
+  key: string;
+  /** 有 labelKey 才会渲染分组标题；为空则是"无标题独立段"，只用分隔线隔开 */
+  labelKey?: UiTextKey;
   items: NavItem[];
 };
 
@@ -36,8 +37,16 @@ const NAV_GROUPS: NavGroup[] = [
   {
     key: 'research',
     labelKey: 'layout.navGroup.research',
+    items: [{ key: 'home', labelKey: 'layout.nav.home', to: '/', icon: Home, exact: true }],
+  },
+  // 市场看板：独立一级入口，排在「首页」之后，不与其它分组并列缩进
+  {
+    key: 'dashboard',
+    items: [{ key: 'dashboard', labelKey: 'layout.nav.dashboard', to: '/dashboard', icon: LayoutDashboard }],
+  },
+  {
+    key: 'research-rest',
     items: [
-      { key: 'home', labelKey: 'layout.nav.home', to: '/', icon: Home, exact: true },
       { key: 'chat', labelKey: 'layout.nav.chat', to: '/chat', icon: MessageSquareQuote, badge: 'completion' },
       { key: 'screening', labelKey: 'layout.nav.screening', to: '/screening', icon: Search },
     ],
@@ -86,6 +95,39 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed = false, onNav
   const itemIconClass = cn(isRail ? 'h-[18px] w-[18px]' : 'h-5 w-5', 'shrink-0');
   const itemLabelClass = cn('truncate', isRail ? 'text-center' : '');
 
+  const renderItem = (item: NavItem) => {
+    const label = t(item.labelKey);
+    const Icon = item.icon;
+    return (
+      <NavLink
+        key={item.key}
+        to={item.to}
+        end={item.exact}
+        onClick={onNavigate}
+        aria-label={label}
+        className={({ isActive }) => cn(itemInteractiveClass, 'shrink-0', isActive ? itemActiveClass : '')}
+      >
+        {({ isActive }) => (
+          <>
+            <Icon className={cn(itemIconClass, isActive ? 'text-[var(--nav-icon-active)]' : 'text-current')} />
+            {!collapsed ? <span className={itemLabelClass}>{label}</span> : null}
+            {item.badge === 'completion' && completionBadge ? (
+              <StatusDot
+                tone="info"
+                data-testid="chat-completion-badge"
+                className={cn(
+                  'absolute right-3 border-2 border-background shadow-[0_0_10px_var(--nav-indicator-shadow)]',
+                  collapsed ? 'right-2 top-2' : ''
+                )}
+                aria-label={t('layout.newChatMessage')}
+              />
+            ) : null}
+          </>
+        )}
+      </NavLink>
+    );
+  };
+
   return (
     <div className={cn('flex min-h-0 w-full flex-col', isRail ? '' : 'h-full')}>
       <div
@@ -111,7 +153,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed = false, onNav
       <nav className={cn('flex flex-col gap-1.5', isRail ? 'min-h-0 overflow-y-auto' : 'flex-1')} aria-label={t('layout.mainNav')}>
         {NAV_GROUPS.map((group, groupIndex) => (
           <React.Fragment key={group.key}>
-            {!collapsed && !isRail ? (
+            {group.labelKey && !collapsed && !isRail ? (
               <p
                 className={cn(
                   'select-none px-3 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-text/75',
@@ -123,43 +165,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({ collapsed = false, onNav
             ) : groupIndex > 0 ? (
               <div className="my-1 border-t border-border/40" aria-hidden="true" />
             ) : null}
-            {group.items.map(({ key, labelKey, to, icon: Icon, exact, badge }) => {
-              const label = t(labelKey);
-              return (
-                <NavLink
-                  key={key}
-                  to={to}
-                  end={exact}
-                  onClick={onNavigate}
-                  aria-label={label}
-                  className={({ isActive }) =>
-                    cn(
-                      itemInteractiveClass,
-                      'shrink-0',
-                      isActive ? itemActiveClass : ''
-                    )
-                  }
-                >
-                  {({ isActive }) => (
-                    <>
-                      <Icon className={cn(itemIconClass, isActive ? 'text-[var(--nav-icon-active)]' : 'text-current')} />
-                      {!collapsed ? <span className={itemLabelClass}>{label}</span> : null}
-                      {badge === 'completion' && completionBadge ? (
-                        <StatusDot
-                          tone="info"
-                          data-testid="chat-completion-badge"
-                          className={cn(
-                            'absolute right-3 border-2 border-background shadow-[0_0_10px_var(--nav-indicator-shadow)]',
-                            collapsed ? 'right-2 top-2' : ''
-                          )}
-                          aria-label={t('layout.newChatMessage')}
-                        />
-                      ) : null}
-                    </>
-                  )}
-                </NavLink>
-              );
-            })}
+            {group.items.map((item) => renderItem(item))}
           </React.Fragment>
         ))}
 

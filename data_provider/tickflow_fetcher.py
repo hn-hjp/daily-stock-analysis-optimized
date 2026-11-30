@@ -230,7 +230,11 @@ class TickFlowFetcher(BaseFetcher):
 
         normalized = normalized.dropna(subset=["date", "close", "volume"])
         normalized = normalized.sort_values("date", ascending=True).reset_index(drop=True)
-        return normalized[["code", *STANDARD_COLUMNS]]
+        result = normalized[["code", *STANDARD_COLUMNS]]
+        # kline_adjust 由 TICKFLOW_KLINE_ADJUST 动态决定，无法由源名静态推断。
+        # 透传给存储层，供 stock_daily.price_adjustment 持久化与跨口径守卫使用。
+        result.attrs["price_adjustment"] = self.kline_adjust
+        return result
 
     @staticmethod
     def _safe_float(value: Any) -> Optional[float]:

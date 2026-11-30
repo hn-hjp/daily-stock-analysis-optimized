@@ -18,6 +18,7 @@ import threading
 import time
 import unicodedata
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -668,6 +669,122 @@ class TavilySearchProvider(BaseSearchProvider):
             return domain or '未知来源'
         except Exception:
             return '未知来源'
+
+
+class AShareStructuredSearchProvider(BaseSearchProvider):
+    """A-share structured news provider backed by AkShare Eastmoney datasets.
+
+    Unlike general web search, this provider is keyed by the exact stock code.
+    It is a subject-evidence source, not a free-text source: queries without a
+    six-digit A-share code are rejected so this provider cannot be mistaken for
+    a generic search engine.
+    """
+
+    def __init__(self, timeout_seconds: float = 10.0):
+        super().__init__(["akshare-local"], "AkShareAShareNews")
+        self._timeout_seconds = max(1.0, min(float(timeout_seconds), 30.0))
+
+    @staticmethod
+    def _is_a_share_code(value: Any) -> bool:
+        code = str(value or "").strip()
+        return len(code) == 6 and code.isdigit()
+
+    @staticmethod
+    def _published_within_days(value: Any, days: int) -> bool:
+        raw = str(value or "").strip()
+        if not raw:
+            return True
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+            try:
+                published = datetime.strptime(raw[:19], fmt)
+                return 0 <= (datetime.now() - published).days <= max(1, int(days))
+            except ValueError:
+                continue
+        return True
+
+    def _do_search(
+        self,
+        query: str,
+        api_key: str,
+        max_results: int,
+        days: int = 7,
+        stock_code: Optional[str] = None,
+        stock_name: Optional[str] = None,
+    ) -> SearchResponse:
+        code = str(stock_code or "").strip()
+        if not self._is_a_share_code(code):
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message="A-share structured news requires a six-digit stock code",
+            )
+
+        def fetch():
+            import akshare as ak
+
+            return ak.stock_news_em(symbol=code)
+
+        try:
+            raise_if_stock_cancelled()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                frame = pool.submit(fetch).result(timeout=self._timeout_seconds)
+            results = []
+            for _, row in frame.iterrows():
+                published = row.get("发布时间")
+                if not self._published_within_days(published, days):
+                    continue
+                results.append(
+                    SearchResult(
+                        title=str(row.get("新闻标题") or "").strip(),
+                        snippet=str(row.get("新闻内容") or "").strip()[:500],
+                        url=str(row.get("新闻链接") or "").strip(),
+                        source=str(row.get("文章来源") or "东方财富").strip(),
+                        published_date=str(published).strip() if published else None,
+                    )
+                )
+                if len(results) >= max(1, int(max_results)):
+                    break
+            return SearchResponse(
+                query=query,
+                results=results,
+                provider=self.name,
+                success=True,
+            )
+        except FutureTimeoutError:
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=f"A-share structured news timed out after {self._timeout_seconds:.0f}s",
+            )
+        except Exception as exc:  # noqa: BLE001 - provider failure must fall through
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=str(exc),
+            )
+
+    def search(
+        self,
+        query: str,
+        max_results: int = 5,
+        days: int = 7,
+        stock_code: Optional[str] = None,
+        stock_name: Optional[str] = None,
+    ) -> SearchResponse:
+        """Only stock-news callers can supply the required subject code."""
+        return self._execute_search(
+            query,
+            max_results=max_results,
+            days=days,
+            stock_code=stock_code,
+            stock_name=stock_name,
+        )
 
 
 class SerpAPISearchProvider(BaseSearchProvider):
@@ -2532,6 +2649,8 @@ class SearchService:
         searxng_timeout_seconds: Optional[int] = None,
         news_max_age_days: int = 3,
         news_strategy_profile: str = "short",
+        a_share_structured_news_enabled: bool = False,
+        news_subject_gate_enabled: bool = False,
     ):
         """
         初始化搜索服务
@@ -2547,6 +2666,8 @@ class SearchService:
             searxng_public_instances_enabled: 未配置自建实例时，是否自动使用公共 SearXNG 实例
             news_max_age_days: 新闻最大时效（天）
             news_strategy_profile: 新闻窗口策略档位（ultra_short/short/medium/long）
+            a_share_structured_news_enabled: 是否启用 AkShare A 股结构化新闻源
+            news_subject_gate_enabled: 是否对 A 股公司新闻维度启用主体相关性门禁
         """
         self._constructor_kwargs: Dict[str, Any] = {
             "bocha_keys": list(bocha_keys or []),
@@ -2560,8 +2681,12 @@ class SearchService:
             "searxng_timeout_seconds": searxng_timeout_seconds,
             "news_max_age_days": int(news_max_age_days),
             "news_strategy_profile": news_strategy_profile,
+            "a_share_structured_news_enabled": bool(a_share_structured_news_enabled),
+            "news_subject_gate_enabled": bool(news_subject_gate_enabled),
         }
+        self._subject_gate_enabled = bool(news_subject_gate_enabled)
         self._providers: List[BaseSearchProvider] = []
+        self.a_share_structured_provider: Optional[AShareStructuredSearchProvider] = None
         self.news_max_age_days = max(1, news_max_age_days)
         raw_profile = (news_strategy_profile or "short").strip().lower()
         self.news_strategy_profile = normalize_news_strategy_profile(news_strategy_profile)
@@ -2622,6 +2747,11 @@ class SearchService:
                 logger.info("Configured SearXNG search with %s self-hosted instance(s)", len(searxng_base_urls))
             else:
                 logger.info("Enabled SearXNG public instance auto-discovery mode")
+
+        if a_share_structured_news_enabled:
+            self.a_share_structured_provider = AShareStructuredSearchProvider()
+            self._providers.insert(0, self.a_share_structured_provider)
+            logger.info("Configured AkShare A-share structured news provider")
 
         if not self._providers:
             logger.warning("No search capability configured; news search will be unavailable")
@@ -3609,6 +3739,93 @@ class SearchService:
             search_time=response.search_time,
         )
 
+    @staticmethod
+    def _is_a_share_subject(code: Any) -> bool:
+        value = str(code or "").strip()
+        return len(value) == 6 and value.isdigit()
+
+    @classmethod
+    def _is_subject_relevant_item(
+        cls,
+        item: SearchResult,
+        *,
+        stock_code: str,
+        stock_name: str,
+    ) -> bool:
+        """P2 gate: only code/name hits or official-source facts are subject evidence."""
+        if item.relevance_category == cls._DIRECT_NEWS_CATEGORY:
+            return True
+        if cls._is_trusted_official_news_source(item):
+            return True
+        title = unicodedata.normalize("NFKC", item.title or "")
+        snippet = unicodedata.normalize("NFKC", item.snippet or "")
+        url = item.url or ""
+        for term in cls._stock_code_identity_terms(stock_code):
+            if (
+                cls._contains_stock_code_identity_term(title, term)
+                or cls._contains_stock_code_identity_term(snippet, term)
+                or cls._contains_stock_code_identity_term(url, term)
+            ):
+                return True
+        for term in cls._company_identity_terms(stock_name):
+            if cls._contains_identity_term(title, term) or cls._contains_identity_term(snippet, term):
+                return True
+        return False
+
+    @classmethod
+    def _apply_subject_relevance_gate(
+        cls,
+        response: SearchResponse,
+        *,
+        stock_code: str,
+        stock_name: str,
+        strict: bool,
+        log_scope: str,
+    ) -> SearchResponse:
+        """Drop background news that cannot be tied to the target subject."""
+        if not strict or not cls._is_a_share_subject(stock_code):
+            return response
+        if not response.success or not response.results:
+            return response
+
+        kept: List[SearchResult] = []
+        rejected: List[str] = []
+        for item in response.results:
+            if cls._is_subject_relevant_item(
+                item, stock_code=stock_code, stock_name=stock_name
+            ):
+                kept.append(item)
+            else:
+                rejected.append((item.title or "")[:80])
+
+        total = len(kept) + len(rejected)
+        if rejected:
+            logger.info(
+                "[NewsSubjectGate] %s: kept=%s rejected=%s irrelevant_ratio=%.2f samples=%s",
+                log_scope,
+                len(kept),
+                len(rejected),
+                len(rejected) / max(1, total),
+                rejected[:2],
+            )
+        if not kept:
+            return SearchResponse(
+                query=response.query,
+                results=[],
+                provider=response.provider,
+                success=False,
+                error_message="主体相关性门禁后无有效结果",
+                search_time=response.search_time,
+            )
+        return SearchResponse(
+            query=response.query,
+            results=kept,
+            provider=response.provider,
+            success=True,
+            error_message=response.error_message,
+            search_time=response.search_time,
+        )
+
     @classmethod
     def _filter_ranked_news_for_context(
         cls,
@@ -4458,6 +4675,13 @@ class SearchService:
                 search_kwargs: Dict[str, Any] = {}
                 if isinstance(provider, TavilySearchProvider):
                     search_kwargs["topic"] = "news"
+                elif isinstance(provider, AShareStructuredSearchProvider):
+                    search_kwargs.update(
+                        {
+                            "stock_code": stock_code,
+                            "stock_name": stock_name,
+                        }
+                    )
                 elif isinstance(provider, BraveSearchProvider):
                     search_kwargs.update(
                         self._brave_search_locale(
@@ -4510,6 +4734,13 @@ class SearchService:
                     admitted_response = self._filter_ranked_news_for_context(
                         ranked_response,
                         log_scope=f"{stock_code}:{provider.name}:stock_news",
+                    )
+                    admitted_response = self._apply_subject_relevance_gate(
+                        admitted_response,
+                        stock_code=stock_code,
+                        stock_name=stock_name,
+                        strict=self._subject_gate_enabled,
+                        log_scope=f"{stock_code}:{provider.name}:stock_news:subject",
                     )
                     admitted_response = self._deduplicate_news_response(
                         admitted_response,
@@ -4875,19 +5106,50 @@ class SearchService:
                 break
             raise_if_stock_cancelled()
             
-            # 选择搜索引擎（轮流使用）
-            available_providers = [p for p in self._providers if p.is_available]
-            if not available_providers:
+            # 选择搜索引擎（结构化 A 股源只用于主体事实维度，不参与通用维度轮询）
+            available_providers = [
+                p for p in self._providers
+                if p.is_available and not isinstance(p, AShareStructuredSearchProvider)
+            ]
+            structured_eligible = bool(
+                self.a_share_structured_provider
+                and self._is_a_share_subject(stock_code)
+                and dim['name'] in ("latest_news", "announcements")
+            )
+            if not available_providers and not structured_eligible:
                 break
-            
-            provider = available_providers[provider_index % len(available_providers)]
-            provider_index += 1
-            
+
             request_days = (
                 self.ANALYTICAL_INTEL_LOOKBACK_DAYS
                 if dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS
                 else search_days
             )
+
+            if structured_eligible:
+                provider = self.a_share_structured_provider
+                response = provider.search(
+                    dim['query'],
+                    max_results=provider_max_results,
+                    days=request_days,
+                    stock_code=stock_code,
+                    stock_name=stock_name,
+                )
+            else:
+                provider = available_providers[provider_index % len(available_providers)]
+                provider_index += 1
+                if isinstance(provider, TavilySearchProvider) and dim.get('tavily_topic'):
+                    response = provider.search(
+                        dim['query'],
+                        max_results=provider_max_results,
+                        days=request_days,
+                        topic=dim['tavily_topic'],
+                    )
+                else:
+                    response = provider.search(
+                        dim['query'],
+                        max_results=provider_max_results,
+                        days=request_days,
+                    )
 
             logger.info(
                 "[IntelSearch] %s: using %s, request window: last %s day(s)",
@@ -4895,20 +5157,6 @@ class SearchService:
                 provider.name,
                 request_days,
             )
-
-            if isinstance(provider, TavilySearchProvider) and dim.get('tavily_topic'):
-                response = provider.search(
-                    dim['query'],
-                    max_results=provider_max_results,
-                    days=request_days,
-                    topic=dim['tavily_topic'],
-                )
-            else:
-                response = provider.search(
-                    dim['query'],
-                    max_results=provider_max_results,
-                    days=request_days,
-                )
             raise_if_stock_cancelled()
             if dim['strict_freshness']:
                 filtered_response = self._filter_news_response(
@@ -4944,6 +5192,17 @@ class SearchService:
             filtered_response = self._filter_ranked_news_for_context(
                 filtered_response,
                 log_scope=f"{stock_code}:{provider.name}:{dim['name']}:admission",
+            )
+            filtered_response = self._apply_subject_relevance_gate(
+                filtered_response,
+                stock_code=stock_code,
+                stock_name=stock_name,
+                strict=structured_eligible
+                or (
+                    self._subject_gate_enabled
+                    and dim['name'] in ("latest_news", "announcements", "risk_check", "earnings")
+                ),
+                log_scope=f"{stock_code}:{provider.name}:{dim['name']}:subject",
             )
             filtered_response = self._deduplicate_news_response(
                 filtered_response,
@@ -5281,6 +5540,12 @@ def get_search_service() -> SearchService:
                     searxng_timeout_seconds=getattr(config, "searxng_timeout_seconds", None),
                     news_max_age_days=config.news_max_age_days,
                     news_strategy_profile=getattr(config, "news_strategy_profile", "short"),
+                    a_share_structured_news_enabled=getattr(
+                        config, "news_a_share_structured_enabled", True
+                    ),
+                    news_subject_gate_enabled=getattr(
+                        config, "news_subject_relevance_gate_enabled", True
+                    ),
                 )
     
     return _search_service

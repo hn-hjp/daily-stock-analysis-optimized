@@ -19,6 +19,7 @@ from api.v1.endpoints import (
     analysis,
     auth,
     backtest,
+    dashboard,
     data,
     decision_signals,
     health,
@@ -110,6 +111,12 @@ router.include_router(
     market_sentiment.router,
     prefix="/market-sentiment",
     tags=["Market Sentiment"],
+)
+
+router.include_router(
+    dashboard.router,
+    prefix="/dashboard",
+    tags=["Dashboard"],
 )
 
 router.include_router(

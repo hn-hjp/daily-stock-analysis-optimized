@@ -63,6 +63,8 @@ def fetch_cn_snapshot(source: str = "efinance") -> pd.DataFrame:
         return _call_snapshot_wrapper(_fetch_em_datacenter, source=source)
     elif source == "tushare":
         return _call_snapshot_wrapper(_fetch_tushare, source=source)
+    elif source == "fuyao":
+        return _call_snapshot_wrapper(_fetch_fuyao, source=source)
     else:
         raise ValueError(f"Unknown snapshot source: {source}")
 
@@ -103,6 +105,13 @@ def fetch_snapshot_with_fallback(
             df = fetch_cn_snapshot(source)
             if not df.empty:
                 missing = _missing_required_columns(df, required)
+                if missing and source == "fuyao":
+                    # 扶摇快照不含 PE/PB/市值等估值列。逐列回退会白白换成慢源
+                    # （实测 sina 全市场抓取数十秒），因此先用 last-good 快照缓存
+                    # 里的估值列按 code 补齐：价格/涨跌/成交额仍是扶摇实时值，
+                    # 仅估值列沿用日频缓存（24h 内有效）。
+                    df = _merge_valuation_from_cache(df, fallback_snapshot_path, missing)
+                    missing = _missing_required_columns(df, required)
                 if missing:
                     error = f"missing required columns {','.join(missing)}"
                     errors.append(f"{source}: {error}")
@@ -698,6 +707,189 @@ def _resolve_tushare_trade_date(pro) -> str:
     return str(calendar["cal_date"].max())
 
 
+def _fetch_fuyao() -> pd.DataFrame:
+    """同花顺（扶摇）全市场实时快照 → 标准快照 schema。
+
+    扶摇 ``/api/a-share/prices/snapshot`` 单次可覆盖全市场（实测 5584 只、
+    0.9~1.4s），口径与 DSA 一致：volume 单位股、amount 单位元、
+    ``price_change_ratio_pct`` 已是百分数（不除 100）。
+
+    扶摇快照不含 PE/PB/市值/量比/换手率，这些列在此留空，由
+    ``fetch_snapshot_with_fallback`` 依据 ``required_columns`` 决定是否继续
+    回落到下一数据源（tushare / sina 等）。
+    """
+    from data_provider.fuyao_client import FuyaoClient
+    from src.config import get_config
+
+    cfg = get_config()
+    api_key = (getattr(cfg, "fuyao_api_key", None) or "").strip()
+    if not api_key:
+        raise RuntimeError("fuyao requires FUYAO_API_KEY")
+    if not bool(getattr(cfg, "fuyao_enabled", False)):
+        raise RuntimeError("fuyao disabled by FUYAO_ENABLED=false")
+
+    client = FuyaoClient(
+        api_key=api_key,
+        base_url=getattr(cfg, "fuyao_base_url", "https://fuyao.aicubes.cn"),
+        timeout=float(getattr(cfg, "fuyao_timeout_seconds", 20.0) or 20.0),
+    )
+    try:
+        rows, total, server_ts = client.snapshot_all()
+    finally:
+        client.close()
+
+    from data_provider.fuyao_fetcher import _code_name_map
+
+    name_map = _code_name_map()
+    records: list[dict[str, object]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("ticker") or "").strip()
+        if not code:
+            code = str(row.get("thscode") or "").split(".")[0]
+        if len(code) != 6 or not code.isdigit():
+            continue
+        price = _to_optional_float(row.get("last_price"))
+        if price is None or price <= 0:
+            continue
+        records.append(
+            {
+                "code": code,
+                "name": str(row.get("name") or name_map.get(code) or ""),
+                "price": price,
+                "change_pct": _to_optional_float(row.get("price_change_ratio_pct")),
+                "amount": _to_optional_float(row.get("turnover")),
+                # 扶摇快照自带开盘/最高/最低/昨收/成交量（volume 单位股），
+                # 之前只取 price/amount 会让量比、振幅、K 线类策略列缺失。
+                "open": _to_optional_float(row.get("open_price") or row.get("open")),
+                "high": _to_optional_float(row.get("high_price") or row.get("highest_price")),
+                "low": _to_optional_float(row.get("low_price") or row.get("lowest_price")),
+                "pre_close": _to_optional_float(
+                    row.get("prev_price") or row.get("prev_close_price") or row.get("pre_close")
+                ),
+                "volume": _to_optional_float(row.get("volume")),
+                "total_mv": None,
+                "circ_mv": None,
+                "pe_ratio": None,
+                "pb_ratio": None,
+                "volume_ratio": None,
+                "turnover_rate": None,
+            }
+        )
+
+    if not records:
+        raise RuntimeError(
+            f"fuyao snapshot returned no valid rows (total={total}, server_ts={server_ts})"
+        )
+    df = pd.DataFrame(records)
+    logger.info(
+        "[fuyao snapshot] %d rows ingested (upstream total=%s, server_ts=%s)",
+        len(df),
+        total,
+        server_ts,
+    )
+    out = _normalize(df, source="fuyao")
+    out.attrs["fuyao_snapshot_at"] = server_ts
+    return out
+
+
+def _to_optional_float(value: object) -> float | None:
+    try:
+        if value in (None, ""):
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+_VALUATION_MERGE_MAX_AGE_HOURS = 24.0
+# 同一份 last-good 缓存会被反复读取（每次选股），按 (path, mtime) 缓存解析结果，
+# 避免每次都给 1MB+ JSON 反序列化。
+_VALUATION_CACHE_MEMO: dict[str, tuple[float, pd.DataFrame]] = {}
+_VALUATION_CACHE_MEMO_LOCK = threading.Lock()
+
+
+def _load_cached_snapshot_frame(path: Path) -> pd.DataFrame | None:
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    key = str(path)
+    with _VALUATION_CACHE_MEMO_LOCK:
+        memo = _VALUATION_CACHE_MEMO.get(key)
+        if memo is not None and memo[0] == mtime:
+            return memo[1]
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if payload.get("version") != _SNAPSHOT_CACHE_VERSION:
+        return None
+    frame = payload.get("frame") or {}
+    columns = frame.get("columns") or []
+    data = frame.get("data") or []
+    if "code" not in columns:
+        return None
+    cached = pd.DataFrame(data, columns=columns)
+    with _VALUATION_CACHE_MEMO_LOCK:
+        _VALUATION_CACHE_MEMO[key] = (mtime, cached)
+    return cached
+
+
+def _merge_valuation_from_cache(
+    df: pd.DataFrame,
+    path_like: str | Path | None,
+    missing_columns: list[str],
+) -> pd.DataFrame:
+    """用 last-good 快照缓存里的估值列补齐 ``df``，补不上就原样返回。
+
+    只补数值型的估值/流动性列（PE、PB、总市值、流通市值、量比、换手率），
+    以 ``code`` 为键左连接；缓存超过 24h 或读取失败时不做任何修改。
+    """
+    if path_like is None or not missing_columns:
+        return df
+    path = Path(path_like)
+    try:
+        stat = path.stat()
+        if (time.time() - stat.st_mtime) / 3600.0 > _VALUATION_MERGE_MAX_AGE_HOURS:
+            logger.info("Valuation merge skipped: cache older than 24h (%s)", path)
+            return df
+        cached = _load_cached_snapshot_frame(path)
+        if cached is None:
+            return df
+    except Exception as exc:  # noqa: BLE001 - 补列失败不应影响主流程
+        logger.info("Valuation merge skipped: cannot read cache (%s): %s", path, exc)
+        return df
+
+    merge_cols = [c for c in missing_columns if c in cached.columns]
+    if not merge_cols:
+        return df
+
+    left = df.copy()
+    right = cached[["code"] + merge_cols].copy()
+    left["code"] = left["code"].astype(str).str.strip()
+    right["code"] = right["code"].astype(str).str.strip().str.zfill(6)
+    right = right.drop_duplicates(subset=["code"])
+    merged = left.merge(right, on="code", how="left", suffixes=("", "_cache"))
+    for col in merge_cols:
+        cache_col = f"{col}_cache"
+        if cache_col in merged.columns:
+            merged[col] = pd.to_numeric(merged[cache_col], errors="coerce")
+            merged.drop(columns=[cache_col], inplace=True)
+    filled = merged[merge_cols].notna().any(axis=1).sum() if merge_cols else 0
+    if filled == 0:
+        logger.info("Valuation merge produced no values; keep original snapshot")
+        return df
+    merged.attrs.update(df.attrs)
+    merged.attrs["valuation_merged_columns"] = merge_cols
+    merged.attrs["valuation_cache"] = str(path)
+    logger.info(
+        "Valuation columns %s merged from last-good cache: %d/%d rows have values",
+        merge_cols,
+        int(filled),
+        len(merged),
+    )
+    return merged
+
+
 def _prepare_tushare_snapshot(
     daily: pd.DataFrame,
     daily_basic: pd.DataFrame,
@@ -810,6 +1002,26 @@ def _normalize(df: pd.DataFrame, source: str) -> pd.DataFrame:
             "industry": ["industry"],
             "concepts": ["concepts"],
         }
+    elif source == "fuyao":
+        # 已在 _fetch_fuyao 内构建标准列，这里做兜底映射，防止上游字段名变化
+        standard_cols = {
+            "code": ["code", "ticker"],
+            "name": ["name"],
+            "price": ["price", "last_price"],
+            "change_pct": ["change_pct", "price_change_ratio_pct"],
+            "amount": ["amount", "turnover"],
+            "open": ["open", "open_price"],
+            "high": ["high", "high_price", "highest_price"],
+            "low": ["low", "low_price", "lowest_price"],
+            "pre_close": ["pre_close", "prev_price", "prev_close_price"],
+            "volume": ["volume"],
+            "total_mv": ["total_mv"],
+            "circ_mv": ["circ_mv"],
+            "pe_ratio": ["pe_ratio"],
+            "pb_ratio": ["pb_ratio"],
+            "volume_ratio": ["volume_ratio"],
+            "turnover_rate": ["turnover_rate"],
+        }
     else:
         standard_cols = {}
 
@@ -819,6 +1031,7 @@ def _normalize(df: pd.DataFrame, source: str) -> pd.DataFrame:
     numeric_cols = [
         "price", "change_pct", "amount", "total_mv", "circ_mv",
         "pe_ratio", "pb_ratio", "volume_ratio", "turnover_rate",
+        "open", "high", "low", "pre_close", "volume",
     ]
     for col in numeric_cols:
         if col in df.columns:

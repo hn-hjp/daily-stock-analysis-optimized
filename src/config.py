@@ -1027,6 +1027,18 @@ class Config:
     mx_priority: int = 6
     finnhub_api_key: Optional[str] = None
     alphavantage_api_key: Optional[str] = None
+    # === 扶摇 / 同花顺官方金融数据 API（P2 同口径跨源校验源） ===
+    # 默认不进入日线主 fallback 链：新源不得静默改写 P1 已统一的单一不复权口径。
+    fuyao_api_key: Optional[str] = None
+    fuyao_enabled: bool = False
+    fuyao_base_url: str = "https://fuyao.aicubes.cn"
+    fuyao_timeout_seconds: float = 20.0
+    fuyao_priority: int = 90
+    fuyao_cross_check_enabled: bool = True
+    fuyao_cross_check_threshold_pct: float = 0.5
+    # 行情实时监控（移植自 TSP 的实时快照轮询）：默认开启，仅交易时段内轮询。
+    fuyao_realtime_enabled: bool = True
+    fuyao_monitor_interval_seconds: float = 5.0
     longbridge_app_key: Optional[str] = None
     longbridge_app_secret: Optional[str] = None
     longbridge_access_token: Optional[str] = None
@@ -1130,6 +1142,8 @@ class Config:
     # === 新闻与分析筛选配置 ===
     news_max_age_days: int = 3   # 新闻最大时效（天）
     news_strategy_profile: str = "short"  # 新闻窗口策略档位：ultra_short/short/medium/long
+    news_a_share_structured_enabled: bool = True  # P2: A 股结构化新闻主体证据源
+    news_subject_relevance_gate_enabled: bool = True  # P2: A 股公司新闻主体相关性门禁
     news_intel_retention_days: int = 30  # 本地资讯池保留天数
     news_intel_fetch_timeout_sec: float = 8.0  # 单个资讯源拉取超时
     news_intel_max_items_per_source: int = 50  # 单次每个资讯源最多采集条数
@@ -1981,6 +1995,37 @@ class Config:
             mx_priority=parse_env_int(os.getenv('MX_PRIORITY'), 6, field_name='MX_PRIORITY', minimum=0),
             finnhub_api_key=os.getenv('FINNHUB_API_KEY') or None,
             alphavantage_api_key=os.getenv('ALPHAVANTAGE_API_KEY') or None,
+            fuyao_api_key=os.getenv('FUYAO_API_KEY') or None,
+            fuyao_enabled=parse_env_bool(os.getenv('FUYAO_ENABLED'), default=False),
+            fuyao_base_url=os.getenv('FUYAO_BASE_URL') or 'https://fuyao.aicubes.cn',
+            fuyao_timeout_seconds=parse_env_float(
+                os.getenv('FUYAO_TIMEOUT_SECONDS'),
+                20.0,
+                field_name='FUYAO_TIMEOUT_SECONDS',
+                minimum=1.0,
+            ),
+            fuyao_priority=parse_env_int(
+                os.getenv('FUYAO_PRIORITY'), 90,
+                field_name='FUYAO_PRIORITY', minimum=0,
+            ),
+            fuyao_cross_check_enabled=parse_env_bool(
+                os.getenv('FUYAO_CROSS_CHECK_ENABLED'), default=True,
+            ),
+            fuyao_cross_check_threshold_pct=parse_env_float(
+                os.getenv('FUYAO_CROSS_CHECK_THRESHOLD_PCT'),
+                0.5,
+                field_name='FUYAO_CROSS_CHECK_THRESHOLD_PCT',
+                minimum=0.0,
+            ),
+            fuyao_realtime_enabled=parse_env_bool(
+                os.getenv('FUYAO_REALTIME_ENABLED'), default=True,
+            ),
+            fuyao_monitor_interval_seconds=parse_env_float(
+                os.getenv('FUYAO_MONITOR_INTERVAL_SECONDS'),
+                5.0,
+                field_name='FUYAO_MONITOR_INTERVAL_SECONDS',
+                minimum=2.0,
+            ),
             longbridge_app_key=os.getenv('LONGBRIDGE_APP_KEY') or None,
             longbridge_app_secret=os.getenv('LONGBRIDGE_APP_SECRET') or None,
             longbridge_access_token=os.getenv('LONGBRIDGE_ACCESS_TOKEN') or None,
@@ -2067,6 +2112,14 @@ class Config:
             news_max_age_days=parse_env_int(os.getenv('NEWS_MAX_AGE_DAYS'), 3, field_name='NEWS_MAX_AGE_DAYS', minimum=1),
             news_strategy_profile=cls._parse_news_strategy_profile(
                 os.getenv('NEWS_STRATEGY_PROFILE', 'short')
+            ),
+            news_a_share_structured_enabled=parse_env_bool(
+                os.getenv('NEWS_A_SHARE_STRUCTURED_ENABLED'),
+                True,
+            ),
+            news_subject_relevance_gate_enabled=parse_env_bool(
+                os.getenv('NEWS_SUBJECT_RELEVANCE_GATE_ENABLED'),
+                True,
             ),
             news_intel_retention_days=parse_env_int(
                 os.getenv('NEWS_INTEL_RETENTION_DAYS'),

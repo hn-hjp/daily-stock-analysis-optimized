@@ -106,6 +106,8 @@ class _ResolvedPositionPrice:
     is_stale: bool
     is_available: bool
     provider: Optional[str] = None
+    # 2026-11-30: 实时行情源返回的证券名称，用于补全指数表里缺名（如 ETF）的持仓展示
+    stock_name: Optional[str] = None
 
 
 class PortfolioService:
@@ -1134,7 +1136,7 @@ class PortfolioService:
                 {
                     "symbol": symbol,
                     # 2026-11-26 持仓明细增强：附带股票名称，前端优先展示名称、次要展示代码。
-                    "name": get_index_stock_name(symbol),
+                    "name": get_index_stock_name(symbol) or price_info.stock_name or symbol,
                     "market": market,
                     "currency": currency,
                     "quantity": round(qty, 8),
@@ -1165,16 +1167,20 @@ class PortfolioService:
         *,
         symbol: str,
         as_of_date: date,
-        realtime_prices: Optional[Dict[str, Tuple[Optional[float], Optional[str]]]] = None,
+        realtime_prices: Optional[Dict[str, Tuple[Optional[float], Optional[str], Optional[str]]]] = None,
         include_realtime: bool = True,
     ) -> _ResolvedPositionPrice:
         today = date.today()
 
         if include_realtime and as_of_date == today:
             if realtime_prices is None:
-                realtime_price, provider = self._fetch_realtime_position_price(symbol)
+                realtime_price, provider, stock_name = self._unpack_realtime_price(
+                    self._fetch_realtime_position_price(symbol)
+                )
             else:
-                realtime_price, provider = realtime_prices.get(symbol, (None, None))
+                realtime_price, provider, stock_name = self._unpack_realtime_price(
+                    realtime_prices.get(symbol)
+                )
             if realtime_price is not None and realtime_price > 0:
                 return _ResolvedPositionPrice(
                     price=float(realtime_price),
@@ -1183,6 +1189,7 @@ class PortfolioService:
                     is_stale=False,
                     is_available=True,
                     provider=provider,
+                    stock_name=stock_name,
                 )
 
         close = self.repo.get_latest_close_with_date(symbol=symbol, as_of=as_of_date)
@@ -1208,7 +1215,7 @@ class PortfolioService:
     def _prefetch_realtime_position_prices(
         self,
         symbols: Iterable[str],
-    ) -> Dict[str, Tuple[Optional[float], Optional[str]]]:
+    ) -> Dict[str, Tuple[Optional[float], Optional[str], Optional[str]]]:
         unique_symbols = sorted({symbol for symbol in symbols if symbol})
         if not unique_symbols:
             return {}
@@ -1229,7 +1236,7 @@ class PortfolioService:
             symbol = unique_symbols[0]
             return {symbol: self._fetch_realtime_position_price(symbol)}
 
-        results: Dict[str, Tuple[Optional[float], Optional[str]]] = {}
+        results: Dict[str, Tuple[Optional[float], Optional[str], Optional[str]]] = {}
         max_workers = min(PORTFOLIO_REALTIME_QUOTE_MAX_WORKERS, len(unique_symbols))
         with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="portfolio-quote") as executor:
             futures = {
@@ -1242,12 +1249,22 @@ class PortfolioService:
                     results[symbol] = future.result()
                 except Exception as exc:  # pragma: no cover - defensive guard for patched fetchers
                     logger.warning("Failed to prefetch realtime portfolio price for %s: %s", symbol, exc)
-                    results[symbol] = (None, None)
+                    results[symbol] = (None, None, None)
 
         return results
 
     @staticmethod
-    def _fetch_realtime_position_price(symbol: str) -> Tuple[Optional[float], Optional[str]]:
+    def _unpack_realtime_price(
+        entry: Optional[Tuple[Any, ...]],
+    ) -> Tuple[Optional[float], Optional[str], Optional[str]]:
+        """兼容 (price, provider) 与 (price, provider, name) 两种预取结果形状。"""
+        if not entry:
+            return None, None, None
+        values = tuple(entry) + (None, None, None)
+        return values[0], values[1], values[2]
+
+    @staticmethod
+    def _fetch_realtime_position_price(symbol: str) -> Tuple[Optional[float], Optional[str], Optional[str]]:
         try:
             from data_provider.base import DataFetcherManager
 
@@ -1255,23 +1272,24 @@ class PortfolioService:
             quote = fetcher_manager.get_realtime_quote(symbol, log_final_failure=False)
         except Exception as exc:
             logger.warning("Failed to fetch realtime portfolio price for %s: %s", symbol, exc)
-            return None, None
+            return None, None, None
 
         if quote is None:
-            return None, None
+            return None, None, None
 
         price = getattr(quote, "price", None)
         try:
             numeric_price = float(price)
         except (TypeError, ValueError):
-            return None, None
+            return None, None, None
 
         if numeric_price <= 0:
-            return None, None
+            return None, None, None
 
         source = getattr(quote, "source", None)
         provider = getattr(source, "value", None) or (str(source) if source is not None else None)
-        return numeric_price, provider
+        quote_name = getattr(quote, "stock_name", None) or getattr(quote, "name", None)
+        return numeric_price, provider, quote_name
 
     @staticmethod
     def _normalize_symbol_for_storage(symbol: str) -> str:

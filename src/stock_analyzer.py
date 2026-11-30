@@ -49,6 +49,7 @@ class VolumeStatus(Enum):
     SHRINK_VOLUME_UP = "缩量上涨"      # 无量上涨
     SHRINK_VOLUME_DOWN = "缩量回调"    # 缩量回调（好）
     NORMAL = "量能正常"
+    UNKNOWN = "量能数据缺失"           # 成交量缺失/停牌，该维度不参与评分
 
 
 class BuySignal(Enum):
@@ -70,6 +71,8 @@ class MACDStatus(Enum):
     CROSSING_DOWN = "下穿零轴"           # DIF下穿零轴
     BEARISH = "空头"                    # DIF<DEA<0
     DEATH_CROSS = "死叉"                # DIF下穿DEA
+    NEUTRAL = "中性区域"                # DIF/DEA 异号，无方向
+    UNKNOWN = "指标未预热"              # 数据不足，该维度不参与评分
 
 
 class RSIStatus(Enum):
@@ -79,6 +82,7 @@ class RSIStatus(Enum):
     NEUTRAL = "中性"          # 40 <= RSI <= 60
     WEAK = "弱势"             # 30 < RSI < 40
     OVERSOLD = "超卖"         # RSI < 30
+    UNKNOWN = "指标未预热"    # 数据不足，该维度不参与评分
 
 
 @dataclass
@@ -133,7 +137,10 @@ class TrendAnalysisResult:
     signal_score: int = 0            # 综合评分 0-100
     signal_reasons: List[str] = field(default_factory=list)
     risk_factors: List[str] = field(default_factory=list)
-    
+
+    # 数据质量标记：缺失或指标未预热的维度不参与评分，供报告与下游显式识别
+    data_quality_flags: List[str] = field(default_factory=list)
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             'code': self.code,
@@ -167,6 +174,7 @@ class TrendAnalysisResult:
             'rsi_24': self.rsi_24,
             'rsi_status': self.rsi_status.value,
             'rsi_signal': self.rsi_signal,
+            'data_quality_flags': list(self.data_quality_flags),
         }
 
 
@@ -219,6 +227,15 @@ class StockTrendAnalyzer:
         
         if df is None or df.empty or len(df) < 20:
             logger.warning(f"{code} insufficient data for trend analysis")
+            # 早退时不能保留 dataclass 的乐观默认值，否则下游 to_dict() 会把
+            # "量能正常 / 多头 / 中性" 误读成已分析出的有效结论。
+            result.volume_status = VolumeStatus.UNKNOWN
+            result.volume_trend = "数据不足，量能未分析"
+            result.macd_status = MACDStatus.UNKNOWN
+            result.macd_signal = "数据不足，MACD 未分析"
+            result.rsi_status = RSIStatus.UNKNOWN
+            result.rsi_signal = "数据不足，RSI 未分析"
+            result.data_quality_flags.append("insufficient_bars")
             result.risk_factors.append("数据不足，无法完成分析")
             return result
         
@@ -239,6 +256,9 @@ class StockTrendAnalyzer:
         result.ma10 = float(latest['MA10'])
         result.ma20 = float(latest['MA20'])
         result.ma60 = float(latest.get('MA60', 0))
+        # 不足 60 根时 _calculate_mas 用 MA20 顶替 MA60；显式标记，避免下游把替代值当真实 MA60
+        if len(df) < 60:
+            result.data_quality_flags.append("ma60_not_warmed_up")
 
         # 1. 趋势判断
         self._analyze_trend(df, result)
@@ -402,14 +422,31 @@ class StockTrendAnalyzer:
         偏好：缩量回调 > 放量上涨 > 缩量上涨 > 放量下跌
         """
         if len(df) < 5:
+            self._mark_volume_unknown(result, "K线不足5根")
             return
-        
+
         latest = df.iloc[-1]
         vol_5d_avg = df['volume'].iloc[-6:-1].mean()
-        
-        if vol_5d_avg > 0:
-            result.volume_ratio_5d = float(latest['volume']) / vol_5d_avg
-        
+
+        try:
+            latest_vol = float(latest['volume'])
+        except (TypeError, ValueError):
+            latest_vol = float('nan')
+        try:
+            avg_vol = float(vol_5d_avg)
+        except (TypeError, ValueError):
+            avg_vol = float('nan')
+
+        # 成交量缺失（NaN）、停牌 0 量或 5 日均量无效时，ratio 保持 0.0 但
+        # 不再落入 <= VOLUME_SHRINK_RATIO 的「缩量洗盘」看多分支。
+        avg_ok = bool(np.isfinite(avg_vol)) and avg_vol > 0
+        latest_ok = bool(np.isfinite(latest_vol)) and latest_vol > 0
+        if not (avg_ok and latest_ok):
+            self._mark_volume_unknown(result, "成交量缺失/为零或5日均量无效")
+            return
+
+        result.volume_ratio_5d = latest_vol / avg_vol
+
         # 判断价格变化
         prev_close = df.iloc[-2]['close']
         price_change = (latest['close'] - prev_close) / prev_close * 100
@@ -432,7 +469,15 @@ class StockTrendAnalyzer:
         else:
             result.volume_status = VolumeStatus.NORMAL
             result.volume_trend = "量能正常"
-    
+
+    @staticmethod
+    def _mark_volume_unknown(result: TrendAnalysisResult, reason: str) -> None:
+        """把量能维度标记为不可用；ratio 保持 float 0.0 以兼容下游 round()/JSON。"""
+        result.volume_ratio_5d = 0.0
+        result.volume_status = VolumeStatus.UNKNOWN
+        result.volume_trend = f"量能数据不可用（{reason}），该维度不参与评分"
+        result.data_quality_flags.append("volume_data_missing")
+
     def _analyze_support_resistance(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
         """
         分析支撑压力位
@@ -476,7 +521,9 @@ class StockTrendAnalyzer:
         - 死叉：DIF 下穿 DEA
         """
         if len(df) < self.MACD_SLOW:
-            result.macd_signal = "数据不足"
+            result.macd_status = MACDStatus.UNKNOWN
+            result.macd_signal = "数据不足，MACD 未预热，该维度不参与评分"
+            result.data_quality_flags.append("macd_not_warmed_up")
             return
 
         latest = df.iloc[-1]
@@ -526,7 +573,7 @@ class StockTrendAnalyzer:
             result.macd_status = MACDStatus.BEARISH
             result.macd_signal = "⚠ 空头排列，持续下跌"
         else:
-            result.macd_status = MACDStatus.BULLISH
+            result.macd_status = MACDStatus.NEUTRAL
             result.macd_signal = " MACD 中性区域"
 
     def _analyze_rsi(self, df: pd.DataFrame, result: TrendAnalysisResult) -> None:
@@ -539,7 +586,9 @@ class StockTrendAnalyzer:
         - 40-60：中性区域
         """
         if len(df) < self.RSI_LONG:
-            result.rsi_signal = "数据不足"
+            result.rsi_status = RSIStatus.UNKNOWN
+            result.rsi_signal = "数据不足，RSI 未预热，该维度不参与评分"
+            result.data_quality_flags.append("rsi_not_warmed_up")
             return
 
         latest = df.iloc[-1]
@@ -584,6 +633,15 @@ class StockTrendAnalyzer:
         score = 0
         reasons = []
         risks = []
+
+        # 数据缺失 / 指标未预热的维度：不给分，并把买入类结论强制降级为观望
+        unknown_dims = []
+        if result.volume_status == VolumeStatus.UNKNOWN:
+            unknown_dims.append("量能")
+        if result.macd_status == MACDStatus.UNKNOWN:
+            unknown_dims.append("MACD")
+        if result.rsi_status == RSIStatus.UNKNOWN:
+            unknown_dims.append("RSI")
 
         # === 趋势评分（30分）===
         trend_scores = {
@@ -658,6 +716,7 @@ class StockTrendAnalyzer:
             VolumeStatus.NORMAL: 10,
             VolumeStatus.SHRINK_VOLUME_UP: 6,     # 无量上涨较差
             VolumeStatus.HEAVY_VOLUME_DOWN: 0,    # 放量下跌最差
+            VolumeStatus.UNKNOWN: 0,              # 缺失：不给分，也不反向算作看空
         }
         vol_score = volume_scores.get(result.volume_status, 8)
         score += vol_score
@@ -684,11 +743,15 @@ class StockTrendAnalyzer:
             MACDStatus.BEARISH: 2,            # 空头
             MACDStatus.CROSSING_DOWN: 0,       # 下穿零轴
             MACDStatus.DEATH_CROSS: 0,        # 死叉
+            MACDStatus.NEUTRAL: 5,            # 中性区域：不再按多头给 8 分
+            MACDStatus.UNKNOWN: 0,           # 未预热：不给分
         }
         macd_score = macd_scores.get(result.macd_status, 5)
         score += macd_score
 
-        if result.macd_status in [MACDStatus.GOLDEN_CROSS_ZERO, MACDStatus.GOLDEN_CROSS]:
+        if result.macd_status == MACDStatus.UNKNOWN:
+            pass  # 由下方数据质量风险统一说明，不把「数据不足」写成买入理由
+        elif result.macd_status in [MACDStatus.GOLDEN_CROSS_ZERO, MACDStatus.GOLDEN_CROSS]:
             reasons.append(f"✅ {result.macd_signal}")
         elif result.macd_status in [MACDStatus.DEATH_CROSS, MACDStatus.CROSSING_DOWN]:
             risks.append(f"⚠️ {result.macd_signal}")
@@ -702,11 +765,14 @@ class StockTrendAnalyzer:
             RSIStatus.NEUTRAL: 5,        # 中性
             RSIStatus.WEAK: 3,            # 弱势
             RSIStatus.OVERBOUGHT: 0,       # 超买最差
+            RSIStatus.UNKNOWN: 0,         # 未预热：不给分
         }
         rsi_score = rsi_scores.get(result.rsi_status, 5)
         score += rsi_score
 
-        if result.rsi_status in [RSIStatus.OVERSOLD, RSIStatus.STRONG_BUY]:
+        if result.rsi_status == RSIStatus.UNKNOWN:
+            pass  # 同上，不把「数据不足」写成买入理由
+        elif result.rsi_status in [RSIStatus.OVERSOLD, RSIStatus.STRONG_BUY]:
             reasons.append(f"✅ {result.rsi_signal}")
         elif result.rsi_status == RSIStatus.OVERBOUGHT:
             risks.append(f"⚠️ {result.rsi_signal}")
@@ -714,6 +780,11 @@ class StockTrendAnalyzer:
             reasons.append(result.rsi_signal)
 
         # === 综合判断 ===
+        if unknown_dims:
+            risks.append(
+                f"⚠️ {'/'.join(unknown_dims)}数据缺失或指标未预热，"
+                "对应维度不计分，操作建议已降级为观望"
+            )
         result.signal_score = score
         result.signal_reasons = reasons
         result.risk_factors = risks
@@ -739,6 +810,10 @@ class StockTrendAnalyzer:
             result.buy_signal = BuySignal.STRONG_SELL
         else:
             result.buy_signal = BuySignal.SELL
+
+        # 缺失维度下不允许给出买入类结论：数据不足不得反向变成看多证据
+        if unknown_dims and result.buy_signal in (BuySignal.STRONG_BUY, BuySignal.BUY):
+            result.buy_signal = BuySignal.WAIT
     
     def format_analysis(self, result: TrendAnalysisResult) -> str:
         """
@@ -794,6 +869,11 @@ class StockTrendAnalyzer:
             lines.append(f"⚠️ 风险因素:")
             for risk in result.risk_factors:
                 lines.append(f"   {risk}")
+
+        if result.data_quality_flags:
+            lines.append(f"")
+            lines.append(f"🚩 数据质量: {', '.join(result.data_quality_flags)}")
+            lines.append(f"   缺失维度不计分，操作建议已按缺失维度降级")
 
         return "\n".join(lines)
 

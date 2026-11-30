@@ -7,6 +7,7 @@ import hashlib
 import logging
 from dataclasses import asdict, fields
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -180,9 +181,15 @@ _STYLE_KEYS = {
     "capital_profile",
     "ui_badge",
 }
+# ``load_errors`` is the third element: A3 makes silent skips observable
+# without changing the ``load_all_strategies`` return contract.
 _STRATEGY_DIR_CACHE: dict[
     Path,
-    tuple[tuple[tuple[str, int, int, str], ...], dict[str, Strategy]],
+    tuple[
+        tuple[tuple[str, int, int, str], ...],
+        dict[str, Strategy],
+        list[dict[str, str]],
+    ],
 ] = {}
 
 
@@ -190,7 +197,17 @@ def load_strategy(filepath: Path) -> Strategy:
     """Load a screening strategy from a YAML file."""
     with open(filepath, "r", encoding="utf-8") as f:
         data = yaml.safe_load(f)
+    return _parse_strategy(data, filepath)
 
+
+def _parse_strategy(data: Any, label: Path) -> Strategy:
+    """Parse an already-loaded strategy mapping.
+
+    Split out of ``load_strategy`` so the read-only validate endpoint can
+    exercise the exact same validation without writing any file. ``label``
+    is used only for error messages / ``stem``-based defaults.
+    """
+    filepath = label
     if not isinstance(data, dict):
         raise ValueError(f"Invalid strategy file: {filepath}")
 
@@ -254,20 +271,154 @@ def load_all_strategies(strategies_dir: Path) -> dict[str, Strategy]:
     if cached is not None and cached[0] == signature:
         return dict(cached[1])
 
-    strategies = {}
+    strategies: dict[str, Strategy] = {}
+    load_errors: list[dict[str, str]] = []
     if not strategies_dir.is_dir():
-        _STRATEGY_DIR_CACHE[resolved_dir] = (signature, strategies)
+        _STRATEGY_DIR_CACHE[resolved_dir] = (signature, strategies, load_errors)
         return strategies
     for f in sorted(strategies_dir.glob("*.yaml")):
         try:
             s = load_strategy(f)
+            # ``enabled: false`` is an intentional opt-out, not a load error.
             if s.screening.enabled:
                 strategies[s.name] = s
         except Exception as e:
             logger.warning("Failed to load strategy %s: %s", f.name, e)
+            load_errors.append(
+                {
+                    "file": f.name,
+                    "code": "S001",
+                    "error_type": type(e).__name__,
+                    "message": str(e),
+                }
+            )
             continue
-    _STRATEGY_DIR_CACHE[resolved_dir] = (signature, dict(strategies))
+    _STRATEGY_DIR_CACHE[resolved_dir] = (
+        signature,
+        dict(strategies),
+        list(load_errors),
+    )
     return dict(strategies)
+
+
+def get_strategy_load_errors(strategies_dir: Path | None = None) -> list[dict[str, str]]:
+    """Return the errors from the most recent directory load (A3).
+
+    Calls ``load_all_strategies`` first so the file-signature cache is warm;
+    no file is written and the returned list is a copy.
+    """
+    if strategies_dir is None:
+        from src.services.screening.config import Config
+
+        strategies_dir = Config.from_env().strategies_dir
+    load_all_strategies(strategies_dir)
+    cached = _STRATEGY_DIR_CACHE.get(strategies_dir.resolve())
+    return list(cached[2]) if cached else []
+
+
+_VALID_CATEGORIES = frozenset(
+    {"framework", "income", "momentum", "quality", "reversal", "trend", "value"}
+)
+
+
+def validate_strategy_text(
+    text: str, *, strategies_dir: Path | None = None
+) -> dict[str, Any]:
+    """Read-only "smoke on import" validation for a strategy YAML text.
+
+    Borrowed design from tick-stock-panel ``definitions.smoke_definition``:
+    a definition must never fail silently. This runs the exact same parser as
+    ``load_strategy`` (no temp file, no write) and returns structured issues.
+
+    ``ok=False`` only for errors (``Y*`` / ``V*``); ``W*`` are warnings that
+    still allow the strategy to load.
+    """
+    try:
+        data = yaml.safe_load(text)
+    except Exception as exc:  # noqa: BLE001 - surface any YAML error verbatim
+        return {
+            "ok": False,
+            "issues": [{"code": "Y001", "severity": "error", "message": f"YAML 解析失败: {exc}"}],
+            "strategy": None,
+        }
+
+    try:
+        strategy = _parse_strategy(data, Path("__validate__.yaml"))
+    except Exception as exc:  # noqa: BLE001 - validation errors are the payload
+        return {
+            "ok": False,
+            "issues": [
+                {
+                    "code": "V001",
+                    "severity": "error",
+                    "error_type": type(exc).__name__,
+                    "message": str(exc),
+                }
+            ],
+            "strategy": None,
+        }
+
+    issues: list[dict[str, str]] = []
+    from src.services.screening.scorer import _FACTOR_COLUMNS
+
+    unknown_factors = sorted(set(strategy.screening.factor_weights) - set(_FACTOR_COLUMNS))
+    if unknown_factors:
+        issues.append(
+            {
+                "code": "W001",
+                "severity": "warning",
+                "message": f"未知因子将被忽略: {', '.join(unknown_factors)}",
+            }
+        )
+    if strategy.category not in _VALID_CATEGORIES:
+        issues.append(
+            {
+                "code": "W002",
+                "severity": "warning",
+                "message": f"category={strategy.category!r} 不在前端识别的 7 类中，可能无法显示分组",
+            }
+        )
+    if not strategy.screening.enabled:
+        issues.append(
+            {
+                "code": "W003",
+                "severity": "warning",
+                "message": "screening.enabled=false，该策略不会被加载、也不会出现在下拉中",
+            }
+        )
+    if strategies_dir is None:
+        from src.services.screening.config import Config
+
+        strategies_dir = Config.from_env().strategies_dir
+    if strategy.name in load_all_strategies(strategies_dir):
+        issues.append(
+            {
+                "code": "W004",
+                "severity": "warning",
+                "message": f"策略 ID {strategy.name!r} 与现有策略重名，加载时会互相覆盖",
+            }
+        )
+
+    return {
+        "ok": True,
+        "issues": issues,
+        "strategy": {
+            "name": strategy.name,
+            "display_name": strategy.display_name,
+            "version": strategy.version,
+            "category": strategy.category,
+            "enabled": strategy.screening.enabled,
+            "market_scope": list(strategy.screening.market_scope),
+            "factor_weights": dict(strategy.screening.factor_weights),
+            "hard_filters": {
+                key: value
+                for key, value in strategy.screening.hard_filters.__dict__.items()
+                if value is not None
+            },
+            "max_output": strategy.screening.max_output,
+            "analysis_skills": list(strategy.analysis_skills),
+        },
+    }
 
 
 def _strategy_dir_signature(strategies_dir: Path) -> tuple[tuple[str, int, int, str], ...]:

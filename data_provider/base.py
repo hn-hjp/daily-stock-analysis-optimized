@@ -376,6 +376,12 @@ class BaseFetcher(ABC):
     name: str = "BaseFetcher"
     priority: int = 99  # 优先级数字越小越优先
     allow_empty_daily_data: bool = False
+    # B2: optional source-declared adjustment contract. When set, downstream
+    # ``resolve_price_adjustment`` prefers this over the static source map,
+    # so adding a new provider no longer requires editing the core module.
+    # Dynamic per-request values (df.attrs["price_adjustment"]) still win.
+    declared_price_adjustment: Optional[str] = None
+    declared_adjustment_basis: str = ""
     
     @abstractmethod
     def _fetch_raw_data(self, stock_code: str, start_date: str, end_date: str) -> pd.DataFrame:
@@ -544,6 +550,8 @@ class BaseFetcher(ABC):
             
             # Step 4: 计算技术指标
             df = self._calculate_indicators(df)
+            # B2: carry the declared contract through the copy() chain.
+            self._apply_declared_adjustment(df)
 
             elapsed = time.time() - request_start
             logger.info(
@@ -562,6 +570,21 @@ class BaseFetcher(ABC):
             )
             raise DataFetchError(f"[{self.name}] {stock_code}: {error_reason}") from e
     
+    def _apply_declared_adjustment(self, df: pd.DataFrame) -> None:
+        """B2: attach the source's declared adjustment contract to ``attrs``.
+
+        A dynamic marker written by the fetcher itself (TickFlow/TickPlus
+        ``kline_adjust``) always takes precedence over the static declaration.
+        """
+        if not self.declared_price_adjustment:
+            return
+        from src.core import price_adjustment as pa
+
+        if pa.ATTR_KEY in df.attrs:
+            return
+        df.attrs[pa.DECLARED_ATTR_KEY] = self.declared_price_adjustment
+        df.attrs[pa.DECLARED_BASIS_ATTR_KEY] = self.declared_adjustment_basis
+
     def _clean_data(self, df: pd.DataFrame) -> pd.DataFrame:
         """
         数据清洗
@@ -657,6 +680,9 @@ class DataFetcherManager:
         "TushareFetcher": {"cn", "hk"},
         "TickPlusFetcher": {"cn"},
         "TickFlowFetcher": {"cn"},
+        # 扶摇：同花顺官方 REST，日线锁定 adjust=none，与单一不复权口径同口径。
+        # 默认不实例化（FUYAO_ENABLED=false），显式开启后仅作 cn 兜底。
+        "FuyaoFetcher": {"cn"},
         # 妙想为垂直补充数据源（资金流/筹码分布），不提供日线行情
         "MiaoxiangFetcher": set(),
         "PytdxFetcher": {"cn"},
@@ -696,6 +722,35 @@ class DataFetcherManager:
     _fundamental_timeout_lock = RLock()
     _fundamental_timed_out_workers: Dict[Tuple[str, str], int] = {}
 
+    # ---- 进程级共享实例 ----
+    # 早期实现每个 API 请求都会 ``DataFetcherManager()``，导致 9 个数据源在每个
+    # 请求上重复初始化（日志每个请求刷一遍 "Initialized 9 data source(s)"，
+    # Tushare 客户端/缓存反复重建）。这里改为无参构造共享单例；显式传入
+    # ``fetchers`` 时仍返回独立实例，保持测试与特殊调用路径的隔离性。
+    _shared_instance: Optional["DataFetcherManager"] = None
+    _shared_instance_lock = RLock()
+
+    def __new__(cls, *args, **kwargs):
+        if args or kwargs.get("fetchers") is not None:
+            return super().__new__(cls)
+        with cls._shared_instance_lock:
+            if cls._shared_instance is None:
+                instance = super().__new__(cls)
+                instance._shared_initialized = False
+                cls._shared_instance = instance
+            return cls._shared_instance
+
+    @classmethod
+    def shared(cls) -> "DataFetcherManager":
+        """显式取共享实例（等同无参构造，语义更清晰）。"""
+        return cls()
+
+    @classmethod
+    def reset_shared_instance(cls) -> None:
+        """测试/热重载用：丢弃共享实例，下一次构造重新初始化。"""
+        with cls._shared_instance_lock:
+            cls._shared_instance = None
+
     def __init__(self, fetchers: Optional[List[BaseFetcher]] = None):
         """
         初始化管理器
@@ -703,6 +758,8 @@ class DataFetcherManager:
         Args:
             fetchers: 数据源列表（可选，默认按优先级自动创建）
         """
+        if getattr(self, "_shared_initialized", False):
+            return
         self._fetchers: List[BaseFetcher] = []
         self._fetchers_lock = RLock()
         self._fetchers_by_name: Dict[str, BaseFetcher] = {}
@@ -728,6 +785,7 @@ class DataFetcherManager:
         self._fundamental_cache_lock = RLock()
         self._fundamental_timeout_worker_limit = 8
         self._fundamental_timeout_slots = BoundedSemaphore(self._fundamental_timeout_worker_limit)
+        self._shared_initialized = True
 
     def _ensure_concurrency_guards(self) -> None:
         """Lazily initialize thread-safety primitives for test scaffolds using __new__."""
@@ -1947,6 +2005,27 @@ class DataFetcherManager:
         else:
             logger.debug("[data source init] skip unconfigured AlphaVantageFetcher")
 
+        # 扶摇（同花顺官方 REST）：默认不进日线主链，避免改写 P1 已统一的
+        # 单一不复权口径。只有显式 FUYAO_ENABLED=true 且配置了 Key 才注册，
+        # 并以最低优先级作 cn 兜底；跨源校验始终走独立实例，不依赖此开关。
+        fuyao_api_key = (getattr(config, "fuyao_api_key", None) or "").strip()
+        fuyao_enabled = bool(getattr(config, "fuyao_enabled", False))
+        if fuyao_enabled and fuyao_api_key:
+            from .fuyao_fetcher import FuyaoFetcher
+
+            optional_fetchers.append(
+                FuyaoFetcher(
+                    api_key=fuyao_api_key,
+                    base_url=getattr(config, "fuyao_base_url", "https://fuyao.aicubes.cn"),
+                    timeout=getattr(config, "fuyao_timeout_seconds", 20.0),
+                    priority=getattr(config, "fuyao_priority", 90),
+                )
+            )
+        else:
+            logger.debug(
+                "[data source init] skip FuyaoFetcher (FUYAO_ENABLED=false or key missing)"
+            )
+
         # 初始化数据源列表
         self._ensure_concurrency_guards()
         with self._fetchers_lock:
@@ -2325,7 +2404,7 @@ class DataFetcherManager:
         # tickplus / tickflow 只预取当前自选股，避免全市场请求；
         # tencent / akshare_sina 走 list= 多代码接口，一次请求覆盖全部标的。
         priority = config.realtime_source_priority.lower()
-        prefetch_sources = ['efinance', 'akshare_em', 'tushare', 'tickplus', 'tickflow', 'tencent', 'akshare_sina']
+        prefetch_sources = ['efinance', 'akshare_em', 'tushare', 'tickplus', 'tickflow', 'tencent', 'akshare_sina', 'fuyao']
         
         # 如果优先级中前两个都不是可预取数据源，跳过预取
         priority_list = [s.strip() for s in priority.split(',')]
@@ -2363,12 +2442,13 @@ class DataFetcherManager:
         
         # TickPlus / TickFlow 使用当前标的的批量接口；腾讯 / 新浪用 list= 批量接口一次拉全部；
         # 其他源通过首次查询触发自身缓存。
-        if prefetch_source in {"tickplus", "tickflow", "tencent", "akshare_sina"}:
+        if prefetch_source in {"tickplus", "tickflow", "tencent", "akshare_sina", "fuyao"}:
             fetcher_name = {
                 "tickplus": "TickPlusFetcher",
                 "tickflow": "TickFlowFetcher",
                 "tencent": "AkshareFetcher",
                 "akshare_sina": "AkshareFetcher",
+                "fuyao": "FuyaoFetcher",
             }[prefetch_source]
             fetcher = self._get_fetcher_by_name(fetcher_name, capability="realtime_quote")
             if fetcher is None or not hasattr(fetcher, "prefetch_realtime_quotes"):
@@ -2382,7 +2462,7 @@ class DataFetcherManager:
                     kwargs["batch_size"] = 100
                 elif prefetch_source == "tickflow":
                     kwargs["batch_size"] = getattr(config, "tickflow_batch_size", 100)
-                return int(
+                covered = int(
                     self._call_fetcher_method(
                         fetcher,
                         "prefetch_realtime_quotes",
@@ -2391,6 +2471,11 @@ class DataFetcherManager:
                     )
                     or 0
                 )
+                # 扶摇/TickPlus/TickFlow 快照缺少估值类字段，逐只补腾讯会带来
+                # 4~7s/只 的串行等待；这里用腾讯 list= 批量接口一次预热补充缓存。
+                if prefetch_source in {"fuyao", "tickplus", "tickflow"}:
+                    self._warm_supplement_cache(stock_codes)
+                return covered
             except Exception as exc:
                 logger.warning("[%s] realtime prefetch failed: %s", fetcher_name, exc)
                 return 0
@@ -2718,6 +2803,17 @@ class DataFetcherManager:
         
         for source_index, source in enumerate(source_priority):
             attempt_start = time.time()
+            # 先尝试管理器级补充字段缓存（60s），命中则免去逐只打腾讯
+            if primary_quote is not None and self._quote_needs_supplement(primary_quote):
+                cached_fields = self._supplement_cache_apply(stock_code, primary_quote)
+                if cached_fields:
+                    logger.debug(
+                        "[realtime quote] %s supplement fields filled from cache: %s",
+                        stock_code,
+                        cached_fields,
+                    )
+                if not self._quote_needs_supplement(primary_quote):
+                    break
             fallback_to = source_priority[source_index + 1] if source_index + 1 < len(source_priority) else None
             fetcher = None
             try:
@@ -2773,8 +2869,12 @@ class DataFetcherManager:
                         )
                         quote = self._call_fetcher_method(fetcher, 'get_realtime_quote', raw_stock_code or stock_code)
 
-                elif source in {"tickplus", "tickflow"}:
-                    fetcher_name = "TickPlusFetcher" if source == "tickplus" else "TickFlowFetcher"
+                elif source in {"tickplus", "tickflow", "fuyao"}:
+                    fetcher_name = {
+                        "tickplus": "TickPlusFetcher",
+                        "tickflow": "TickFlowFetcher",
+                        "fuyao": "FuyaoFetcher",
+                    }[source]
                     fetcher = self._get_fetcher_by_name(fetcher_name, capability="realtime_quote")
                     if fetcher is not None and hasattr(fetcher, 'get_realtime_quote'):
                         record_provider_run_started(
@@ -2826,6 +2926,7 @@ class DataFetcherManager:
                             break
                         merged = self._merge_quote_fields(primary_quote, quote)
                         if merged:
+                            self._supplement_cache_store(stock_code, quote)
                             logger.info(
                                 f"[realtime quote] {stock_code} supplemented missing fields from {source}: {merged}"
                             )
@@ -2913,6 +3014,125 @@ class DataFetcherManager:
                     setattr(primary, f, val)
                     filled.append(f)
         return filled
+
+    # ---- 补充字段缓存（解决「扶摇主源 + 逐只腾讯补字段」的串行等待） ----
+    # 扶摇/TS 快照不提供 volume_ratio/turnover_rate/pe/pb/市值/振幅，旧逻辑会为
+    # 每只标的单独打一次腾讯接口（实测 4~7s/只）。这里把补充结果按标的缓存
+    # 60s，并在批量预取阶段用腾讯 list= 一次填满，避免 N 次网络往返。
+    _SUPPLEMENT_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+    _SUPPLEMENT_CACHE_LOCK = RLock()
+    _SUPPLEMENT_CACHE_TTL_S = 60.0
+
+    @classmethod
+    def _supplement_cache_apply(cls, stock_code: str, quote) -> list:
+        """把缓存中的补充字段回填到 *quote*，返回本次填充的字段名。"""
+        if quote is None:
+            return []
+        key = str(stock_code or "").strip()
+        if not key:
+            return []
+        with cls._SUPPLEMENT_CACHE_LOCK:
+            item = cls._SUPPLEMENT_CACHE.get(key)
+        if item is None:
+            return []
+        ts, fields = item
+        if time.time() - ts > cls._SUPPLEMENT_CACHE_TTL_S:
+            with cls._SUPPLEMENT_CACHE_LOCK:
+                cls._SUPPLEMENT_CACHE.pop(key, None)
+            return []
+        filled = []
+        for field, value in fields.items():
+            if value is None:
+                continue
+            if getattr(quote, field, None) is None:
+                setattr(quote, field, value)
+                filled.append(field)
+        return filled
+
+    @classmethod
+    def _supplement_cache_store(cls, stock_code: str, secondary) -> None:
+        """把 *secondary* 中的补充字段记入缓存。"""
+        if secondary is None:
+            return
+        key = str(stock_code or "").strip()
+        if not key:
+            return
+        fields: Dict[str, Any] = {}
+        for field in cls._SUPPLEMENT_FIELDS:
+            value = getattr(secondary, field, None)
+            if value is not None:
+                fields[field] = value
+        if not fields:
+            return
+        with cls._SUPPLEMENT_CACHE_LOCK:
+            cls._SUPPLEMENT_CACHE[key] = (time.time(), fields)
+
+    def _warm_supplement_cache(self, stock_codes: List[str]) -> int:
+        """用腾讯 list= 批量接口一次填满补充字段（fuyao/tickplus/tickflow 主源场景）。
+
+        只有缓存里缺失或已过期的标的才会真正发起腾讯请求：持仓/自选页在同一
+        60s 窗口内反复刷新时不再重复打腾讯（此前每次刷新约 3~5s）。
+        """
+        if not stock_codes:
+            return 0
+        codes: List[str] = []
+        for raw_code in stock_codes:
+            try:
+                code = normalize_stock_code(raw_code)
+            except Exception:
+                continue
+            if code and code not in codes:
+                codes.append(code)
+        if not codes:
+            return 0
+
+        pending: List[str] = []
+        with self._SUPPLEMENT_CACHE_LOCK:
+            now = time.time()
+            for code in codes:
+                item = self._SUPPLEMENT_CACHE.get(code)
+                if item is not None and now - item[0] <= self._SUPPLEMENT_CACHE_TTL_S:
+                    continue
+                pending.append(code)
+        if not pending:
+            logger.info(
+                "[prefetch] supplement warm-up skipped: %d codes all cached within %.0fs",
+                len(codes),
+                self._SUPPLEMENT_CACHE_TTL_S,
+            )
+            return len(codes)
+
+        fetcher = self._get_fetcher_by_name("AkshareFetcher", capability="realtime_quote")
+        if fetcher is None or not hasattr(fetcher, "prefetch_realtime_quotes"):
+            return 0
+        try:
+            covered = int(
+                self._call_fetcher_method(fetcher, "prefetch_realtime_quotes", list(pending)) or 0
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("[prefetch] supplement warm-up failed: %s", exc)
+            return 0
+
+        try:
+            from .akshare_fetcher import _spot_cache_get
+        except Exception:  # pragma: no cover - defensive
+            _spot_cache_get = None  # type: ignore[assignment]
+        if _spot_cache_get is not None:
+            for code in pending:
+                try:
+                    quote = _spot_cache_get(code)
+                except Exception:
+                    quote = None
+                if quote is not None:
+                    self._supplement_cache_store(code, quote)
+        logger.info(
+            "[prefetch] supplement warm-up via tencent batch: %s/%s codes cached (pending=%s, requested=%s)",
+            covered,
+            len(pending),
+            len(pending),
+            len(codes),
+        )
+        return covered
 
     def _order_us_sources_by_priority(self, source_order: List[str], *, pin_first: bool) -> List[str]:
         """按各数据源当前优先级重排美股日线路由(消费既有 *_PRIORITY 配置)。
@@ -3025,11 +3245,21 @@ class DataFetcherManager:
         if primary_quote is not None:
             if not self._quote_needs_supplement(primary_quote):
                 return primary_quote
+            cached_fields = self._supplement_cache_apply(stock_code, primary_quote)
+            if cached_fields:
+                logger.debug(
+                    "[realtime quote] %s supplement (standalone) filled from cache: %s",
+                    stock_code,
+                    cached_fields,
+                )
+            if not self._quote_needs_supplement(primary_quote):
+                return primary_quote
             try:
                 secondary = self._try_fetcher_quote(stock_code, fetcher_name, **kw)
                 if secondary is not None:
                     filled = self._merge_quote_fields(primary_quote, secondary)
                     if filled:
+                        self._supplement_cache_store(stock_code, secondary)
                         logger.info(f"[realtime quote] {stock_code} supplemented from {fetcher_name}: {filled}")
             except Exception as e:
                 logger.debug(f"[realtime quote] {stock_code} {fetcher_name} supplement failed: {e}")

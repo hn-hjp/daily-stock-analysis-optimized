@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import List, Optional, Sequence, Tuple
 
+from src.core import price_adjustment as pa
 from src.repositories.stock_repo import StockRepository
 from src.storage import StockDaily
 
@@ -52,10 +53,15 @@ def resolve_stock_daily_window(
         if start_bar is None or start_bar.close is None:
             continue
 
+        anchor_adjustment = pa.read_adjustment_for_anchor(start_bar)
+        forward_kwargs = (
+            {"price_adjustment": anchor_adjustment} if anchor_adjustment else {}
+        )
         forward_bars = stock_repo.get_forward_bars(
             code=code,
             analysis_date=start_bar.date,
             eval_window_days=required_bars,
+            **forward_kwargs,
         )
         key = (
             len(forward_bars) >= required_bars,

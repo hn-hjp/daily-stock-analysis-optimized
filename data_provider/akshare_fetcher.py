@@ -529,6 +529,9 @@ class AkshareFetcher(BaseFetcher):
     
     name = "AkshareFetcher"
     priority = int(os.getenv("AKSHARE_PRIORITY", "1"))
+    # B2: source-declared adjustment contract (matches SOURCE_ADJUSTMENT).
+    declared_price_adjustment = "forward"
+    declared_adjustment_basis = "akshare_fetcher.py stock_zh_a_hist(adjust='qfq') 前复权"
     
     def __init__(self, sleep_min: float = 2.0, sleep_max: float = 5.0):
         """
@@ -1233,13 +1236,20 @@ class AkshareFetcher(BaseFetcher):
             return self._get_hk_realtime_quote(stock_code)
         elif _is_etf_code(stock_code):
             source_key = "akshare_etf"
-            if not circuit_breaker.is_available(source_key):
-                logger.info(f"[Circuit Breaker] Data source {source_key} is open, skipping")
-                return None
             cached_etf = _spot_cache_get(normalize_stock_code(stock_code))
             if cached_etf is not None:
                 logger.debug(f"[Cache Hit] {stock_code} ETF realtime quote from batch prefetch")
                 return cached_etf
+            # 腾讯单只直连优先（支持 ETF，实测毫秒~2s）；akshare 的全市场 ETF 批表
+            # 在东财接口异常时会连续重试失败，拖慢组合页冷启动。
+            tencent_quote = self._get_stock_realtime_quote_tencent(stock_code)
+            if tencent_quote is not None and tencent_quote.has_basic_data():
+                logger.info(f"[ETF Realtime] {stock_code} served by tencent direct quote")
+                _spot_cache_put(normalize_stock_code(stock_code), tencent_quote)
+                return tencent_quote
+            if not circuit_breaker.is_available(source_key):
+                logger.info(f"[Circuit Breaker] Data source {source_key} is open, skipping")
+                return None
             return self._get_etf_realtime_quote(stock_code)
         else:
             source_key = f"akshare_{source}"

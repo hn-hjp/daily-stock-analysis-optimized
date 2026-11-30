@@ -101,6 +101,7 @@ from src.services.decision_signal_extractor import (
 )
 from src.services.stock_list_parser import AnalysisTarget, ParseStatus
 from src.services.decision_signal_summary import summarize_decision_signal
+from src.core import price_adjustment as pa
 from src.core.stock_execution_context import (
     StockCancellationToken,
     is_current_stock_cancelled as _is_current_stock_cancelled,
@@ -866,6 +867,25 @@ class StockAnalysisPipeline:
                 start_date = end_date - timedelta(days=89)  # ~60 trading days for MA60
                 historical_bars = self.db.get_data_range(code, start_date, end_date)
                 if historical_bars:
+                    historical_bars, adj_info = pa.select_consistent_bars(historical_bars)
+                    if adj_info["mixed"]:
+                        logger.warning(
+                            "[%s] 趋势分析窗口混用复权口径，已收敛到单一口径 %s"
+                            "（丢弃 %d 根，窗口口径 %s）",
+                            code,
+                            adj_info["adjustment"],
+                            adj_info["dropped"],
+                            adj_info["adjustments"],
+                        )
+                    if adj_info.get("mixed_batches"):
+                        logger.warning(
+                            "[%s] 趋势分析窗口跨 %s 个数据批次（%s），"
+                            "结论可能基于不同数据版本；建议按单一批次重建",
+                            code,
+                            adj_info.get("distinct_batches"),
+                            adj_info.get("batch_ids"),
+                        )
+                if historical_bars:
                     df = pd.DataFrame([bar.to_dict() for bar in historical_bars])
                     # Issue #234: Augment with realtime for intraday MA calculation
                     if self.config.enable_realtime_quote and realtime_quote:
@@ -908,6 +928,7 @@ class StockAnalysisPipeline:
                 market=market or "cn",
             )
             news_result_count: Optional[int] = None
+            news_search_status = "not_searched"
             self._emit_progress(46, f"{stock_name}：正在检索新闻与舆情")
             if self.search_service is not None and self.search_service.is_available:
                 logger.info(f"{log_stock_name}({code}) starting multi-dimensional intelligence search...")
@@ -916,6 +937,7 @@ class StockAnalysisPipeline:
                 # 「未执行检索」。若停留在 None，搜索源全线失败这一最该提示的场景
                 # 反而不会提示。
                 news_result_count = 0
+                news_search_status = "searched_no_valid_results"
 
                 # 使用多维度搜索（最多5次搜索）
                 # 指数目标：查询 subject 仅用注册表中文名称，不把 canonical code /
@@ -937,6 +959,8 @@ class StockAnalysisPipeline:
                         len(r.results) for r in intel_results.values() if r.success
                     )
                     news_result_count = total_results
+                    if total_results > 0:
+                        news_search_status = "valid_results"
                     logger.info(f"{log_stock_name}({code}) intelligence search completed: {total_results} total results")
                     logger.debug(f"{log_stock_name}({code}) intelligence search results:\n{news_context}")
 
@@ -1207,6 +1231,7 @@ class StockAnalysisPipeline:
                         enhanced_context=enhanced_context,
                         news_content=news_context,
                         news_result_count=news_result_count,
+                        news_search_status=news_search_status,
                         realtime_quote=realtime_quote,
                         chip_data=chip_data,
                         analysis_context_pack_overview=analysis_context_pack_overview,
@@ -1942,6 +1967,12 @@ class StockAnalysisPipeline:
                     social_evidence_context,
                     persisted_intelligence_context,
                 )
+            agent_news_count = getattr(result, "news_result_count", None) if result else None
+            agent_news_status = (
+                "not_searched"
+                if agent_news_count is None
+                else ("valid_results" if agent_news_count > 0 else "searched_no_valid_results")
+            )
             record_llm_run(
                 success=bool(result and getattr(result, "success", True)),
                 model=getattr(result, "model_used", None) if result else getattr(agent_result, "model", None),
@@ -2178,6 +2209,7 @@ class StockAnalysisPipeline:
                             "stock_name": resolved_stock_name,
                         },
                         news_content=initial_context.get("news_context"),
+                        news_search_status=agent_news_status,
                         realtime_quote=realtime_quote,
                         chip_data=chip_data,
                         analysis_context_pack_overview=analysis_context_pack_overview,
@@ -3238,6 +3270,7 @@ class StockAnalysisPipeline:
         realtime_quote: Any,
         chip_data: Optional[ChipDistribution],
         news_result_count: Optional[int] = None,
+        news_search_status: Optional[str] = None,
         analysis_context_pack_overview: Optional[Dict[str, Any]] = None,
         market_phase_summary: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -3257,6 +3290,8 @@ class StockAnalysisPipeline:
             snapshot["news_retrieval_content"] = news_content
         if news_result_count is not None:
             snapshot["news_result_count"] = news_result_count
+        if news_search_status is not None:
+            snapshot["news_search_status"] = news_search_status
         if analysis_context_pack_overview is not None:
             snapshot["analysis_context_pack_overview"] = analysis_context_pack_overview
         if market_phase_summary is not None:

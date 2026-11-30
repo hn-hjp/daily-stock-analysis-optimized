@@ -127,6 +127,18 @@ _PROVIDER_DEFINITIONS: Sequence[_ProviderDefinition] = (
         },
     ),
     _ProviderDefinition(
+        name="fuyao",
+        label="同花顺扶摇",
+        fetcher_name="FuyaoFetcher",
+        dataset_markets={
+            "quote.realtime": ("cn",),
+            "index.daily": ("cn",),
+            "market.overview": ("cn",),
+            "kline.daily": ("cn",),
+            "financial.snapshot": ("cn",),
+        },
+    ),
+    _ProviderDefinition(
         name="longbridge",
         label="Longbridge",
         fetcher_name="LongbridgeFetcher",
@@ -183,6 +195,7 @@ _REALTIME_SOURCE_PROVIDER = {
     "tushare": "tushare",
     "tickplus": "tickplus",
     "tickflow": "tickflow",
+    "fuyao": "fuyao",
     "futu": "futu",
     "longbridge": "longbridge",
     "akshare": "akshare",
@@ -207,11 +220,13 @@ _CN_REALTIME_SOURCES = {
     "tushare",
     "tickplus",
     "tickflow",
+    "fuyao",
 }
 
-_SCREENING_SOURCES = {"tushare", "sina", "efinance", "akshare_em", "em_datacenter"}
+_SCREENING_SOURCES = {"fuyao", "tushare", "sina", "efinance", "akshare_em", "em_datacenter"}
 _MARKET_OVERVIEW_PROVIDER_MARKETS = {
     "tickflow": {"cn"},
+    "fuyao": {"cn"},
     "efinance": {"cn"},
     "akshare": {"cn"},
     "tushare": {"cn"},
@@ -380,6 +395,8 @@ class DataCapabilityService:
             return has_legacy_credentials or has_oauth_credentials
         if name == "finnhub":
             return _truthy(getattr(self.config, "finnhub_api_key", None))
+        if name == "fuyao":
+            return _truthy(getattr(self.config, "fuyao_api_key", None))
         if name == "alphavantage":
             return _truthy(getattr(self.config, "alphavantage_api_key", None))
         return False

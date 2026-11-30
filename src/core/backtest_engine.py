@@ -10,8 +10,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 import math
+import os
 import re
 from typing import Any, Dict, Iterable, List, Optional, Protocol, Sequence
+
+from src.core import price_adjustment as pa
 
 
 OVERALL_SENTINEL_CODE = "__overall__"
@@ -51,6 +54,106 @@ class EvaluationConfig:
 
 class BacktestEngine:
     """Long-only daily-bar backtesting engine."""
+
+    # --- A1: sample-size / degenerate-metric guard (additive, no numeric changes) ---
+    # Borrowed design from tick-stock-panel backend/app/backtest/guards.py:
+    # a small number of trades (e.g. "3 wins out of 3") must never be allowed
+    # to look like a reliable 100% win rate. Thresholds are design values, not
+    # statistically fitted, and can be overridden without editing source.
+    MIN_COMPLETED_SAMPLES_ENV = "BACKTEST_MIN_COMPLETED_SAMPLES"
+    MIN_DISTINCT_TRADE_DATES_ENV = "BACKTEST_MIN_DISTINCT_TRADE_DATES"
+    DEFAULT_MIN_COMPLETED_SAMPLES = 30
+    DEFAULT_MIN_DISTINCT_TRADE_DATES = 5
+    DEGENERATE_METRICS: frozenset[str] = frozenset(
+        {"win_rate_pct", "neutral_rate_pct", "avg_days_to_first_hit"}
+    )
+
+    @staticmethod
+    def _positive_int_env(name: str, default: int) -> int:
+        try:
+            value = int(os.getenv(name, str(default)))
+        except (TypeError, ValueError):
+            return default
+        return value if value > 0 else default
+
+    @classmethod
+    def assess_reliability(
+        cls,
+        completed: Sequence[BacktestResultLike],
+        direction_denominator: int,
+    ) -> Dict[str, Any]:
+        """Decide whether aggregate metrics are statistically presentable.
+
+        Additive only: no existing metric is recomputed or suppressed. The
+        result is a machine-readable verdict plus human-readable notes.
+
+        ``analysis_date`` is used as a *proxy* for distinct trading days: the
+        result table does not persist the dates of the forward bars, so we
+        cannot prove independence; the verdict is deliberately fail-closed
+        when the field is absent.
+        """
+        min_samples = cls._positive_int_env(
+            cls.MIN_COMPLETED_SAMPLES_ENV, cls.DEFAULT_MIN_COMPLETED_SAMPLES
+        )
+        min_dates = cls._positive_int_env(
+            cls.MIN_DISTINCT_TRADE_DATES_ENV, cls.DEFAULT_MIN_DISTINCT_TRADE_DATES
+        )
+
+        dates: set[str] = set()
+        has_date_field = False
+        for row in completed:
+            raw = getattr(row, "analysis_date", None)
+            if raw is None:
+                continue
+            has_date_field = True
+            dates.add(str(raw)[:10])
+
+        completed_count = len(completed)
+        distinct_dates = len(dates)
+        samples_ok = completed_count >= min_samples
+        dates_ok = has_date_field and distinct_dates >= min_dates
+
+        notes: List[str] = []
+        if not samples_ok:
+            notes.append(
+                f"有效样本仅 {completed_count} 条（门槛 {min_samples} 条），"
+                "方向准确率/胜率不足以评价策略，仅供参考"
+            )
+        if not has_date_field:
+            notes.append("结果缺少分析日期，无法核验独立交易日数；按样本不足处理")
+        elif not dates_ok:
+            notes.append(
+                f"独立分析日仅 {distinct_dates} 个（门槛 {min_dates} 个），"
+                "多条结果可能复用同一根 K 线，样本并非独立观测"
+            )
+        if samples_ok and dates_ok and direction_denominator < min_samples:
+            notes.append(
+                f"方向判定有效分母仅 {direction_denominator} 条"
+                f"（门槛 {min_samples} 条），方向准确率仅供参考"
+            )
+
+        sufficient = samples_ok and dates_ok
+        reliable = sufficient and direction_denominator >= min_samples
+        return {
+            "sample_size_sufficient": sufficient,
+            "metrics_reliable": reliable,
+            "reliability_notes": notes,
+            "reliability": {
+                "sample_size_sufficient": sufficient,
+                "metrics_reliable": reliable,
+                "reliability_notes": notes,
+                "completed_samples": completed_count,
+                "distinct_analysis_dates": distinct_dates,
+                "direction_denominator": direction_denominator,
+                "min_completed_samples": min_samples,
+                "min_distinct_trade_dates": min_dates,
+                "degenerate_metrics": sorted(cls.DEGENERATE_METRICS),
+                "proxy_note": (
+                    "独立交易日以 analysis_date 去重作为代理；"
+                    "backtest_results 未保存前向 bar 日期，无法证明样本独立性"
+                ),
+            },
+        }
 
     # Operation advice keywords (Chinese + English)
     _BULLISH_KEYWORDS = (
@@ -200,6 +303,22 @@ class BacktestEngine:
             }
 
         window_bars = list(forward_bars[:eval_days])
+        adjustment_check = pa.assess_window_adjustment(window_bars)
+        if (
+            pa.current_read_policy() == pa.READ_POLICY_GUARD
+            and adjustment_check["mixed"]
+        ):
+            # 混合复权口径的 close 序列在切换点会跳变，据此算出的收益、
+            # 止损/止盈命中与方向判定都不可采信，直接拒绝出结论。
+            return {
+                "analysis_date": analysis_date,
+                "operation_advice": operation_advice,
+                "position_recommendation": cls.infer_position_recommendation(operation_advice),
+                "direction_expected": cls.infer_direction_expected(operation_advice),
+                "eval_status": "insufficient_data",
+                "eval_window_days": eval_days,
+                "unable_reason": "mixed_price_adjustment",
+            }
         end_close = window_bars[-1].close
         highs = [b.high for b in window_bars if b.high is not None]
         lows = [b.low for b in window_bars if b.low is not None]
@@ -311,6 +430,19 @@ class BacktestEngine:
             }
 
         window_bars = list(forward_bars[:eval_days])
+        adjustment_check = pa.assess_window_adjustment(window_bars)
+        if (
+            pa.current_read_policy() == pa.READ_POLICY_GUARD
+            and adjustment_check["mixed"]
+        ):
+            return {
+                "anchor_date": anchor_date,
+                "eval_window_days": eval_days,
+                "engine_version": config.engine_version,
+                "direction_expected": direction_expected,
+                "eval_status": "unable",
+                "unable_reason": "mixed_price_adjustment",
+            }
         raw_end_close = window_bars[-1].close
         end_close = cls._finite_optional_float(raw_end_close)
         highs: List[float] = []
@@ -454,6 +586,10 @@ class BacktestEngine:
 
         advice_breakdown = cls._compute_advice_breakdown(completed)
         diagnostics = cls._compute_diagnostics(results_list)
+        reliability = cls.assess_reliability(completed, direction_denominator)
+        if isinstance(diagnostics, dict):
+            diagnostics = dict(diagnostics)
+            diagnostics["reliability"] = reliability["reliability"]
 
         return {
             "scope": scope,
@@ -479,6 +615,10 @@ class BacktestEngine:
             "avg_days_to_first_hit": avg_days_to_first_hit,
             "advice_breakdown": advice_breakdown,
             "diagnostics": diagnostics,
+            # A1 additive fields: existing numeric values are untouched.
+            "sample_size_sufficient": reliability["sample_size_sufficient"],
+            "metrics_reliable": reliability["metrics_reliable"],
+            "reliability_notes": reliability["reliability_notes"],
         }
 
     @staticmethod

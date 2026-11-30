@@ -14,7 +14,11 @@ from api.v1.errors import api_error
 from src.config import Config
 from src.services.screening.config import Config as ScreeningRuntimeConfig
 from src.services.screening.filter import check_hard_filters, validate_check_snapshot
-from src.services.screening.strategy import load_all_strategies
+from src.services.screening.strategy import (
+    get_strategy_load_errors,
+    load_all_strategies,
+    validate_strategy_text,
+)
 from src.services.screening_service import ScreeningService, _ensure_screening_enabled
 from src.services.system_config_service import ConfigConflictError, SystemConfigService
 from src.services.task_queue import TaskStatus as QueueTaskStatus
@@ -98,6 +102,31 @@ class ScreeningScreenTaskStatus(BaseModel):
     result: Optional[Dict[str, Any]] = None
 
 
+class ScreeningStrategyValidateRequest(BaseModel):
+    """Read-only validation: the YAML text is parsed but never written."""
+
+    yaml: str = Field(..., min_length=1, max_length=64 * 1024)
+
+
+class ScreeningStrategyIssue(BaseModel):
+    code: str
+    severity: str
+    message: str
+    error_type: Optional[str] = None
+
+
+class ScreeningStrategyValidateResponse(BaseModel):
+    ok: bool
+    issues: List[ScreeningStrategyIssue] = Field(default_factory=list)
+    strategy: Optional[Dict[str, Any]] = None
+
+
+class ScreeningStrategyLoadErrorsResponse(BaseModel):
+    count: int
+    errors: List[Dict[str, str]] = Field(default_factory=list)
+    strategies_dir: str
+
+
 def _service(config: Config, db_manager: Any = None) -> ScreeningService:
     usable_db = db_manager if callable(getattr(db_manager, "save_screening_run", None)) else None
     return ScreeningService(config=config, db_manager=usable_db)
@@ -122,6 +151,39 @@ def screening_strategies(
     config: Config = Depends(get_config_dep),
 ) -> Dict[str, Any]:
     return _service(config).strategies()
+
+
+@router.get(
+    "/strategies/load-errors",
+    response_model=ScreeningStrategyLoadErrorsResponse,
+    summary="List strategy files that were silently skipped while loading",
+)
+def screening_strategy_load_errors() -> ScreeningStrategyLoadErrorsResponse:
+    """A3: make ``logger.warning + continue`` observable from the API."""
+    strategies_dir = ScreeningRuntimeConfig.from_env().strategies_dir
+    errors = get_strategy_load_errors(strategies_dir)
+    return ScreeningStrategyLoadErrorsResponse(
+        count=len(errors),
+        errors=errors,
+        strategies_dir=str(strategies_dir),
+    )
+
+
+@router.post(
+    "/strategies/validate",
+    response_model=ScreeningStrategyValidateResponse,
+    summary="Validate a strategy YAML without writing anything",
+)
+def screening_strategy_validate(
+    payload: ScreeningStrategyValidateRequest,
+) -> ScreeningStrategyValidateResponse:
+    """A3: "smoke on import" — never let an invalid definition pass silently."""
+    result = validate_strategy_text(payload.yaml)
+    return ScreeningStrategyValidateResponse(
+        ok=result["ok"],
+        issues=[ScreeningStrategyIssue(**issue) for issue in result["issues"]],
+        strategy=result["strategy"],
+    )
 
 
 @router.get("/hotspots")

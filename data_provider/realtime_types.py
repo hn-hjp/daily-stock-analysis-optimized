@@ -100,6 +100,7 @@ class RealtimeSource(Enum):
     TUSHARE = "tushare"             # Tushare Pro
     TICKPLUS = "tickplus"           # TickPlus
     TICKFLOW = "tickflow"           # TickFlow
+    FUYAO = "fuyao"                 # 同花顺官方（扶摇 aicubes）
     TENCENT = "tencent"             # 腾讯直连
     SINA = "sina"                   # 新浪直连
     STOOQ = "stooq"                 # Stooq 美股兜底

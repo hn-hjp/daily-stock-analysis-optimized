@@ -354,6 +354,9 @@ class TushareFetcher(BaseFetcher):
     
     name = "TushareFetcher"
     priority = int(os.getenv("TUSHARE_PRIORITY", "2"))  # 默认优先级，会在 __init__ 中根据配置动态调整
+    # B2: source-declared adjustment contract (matches SOURCE_ADJUSTMENT).
+    declared_price_adjustment = "none"
+    declared_adjustment_basis = "tushare_fetcher.py daily() 未取 adj_factor，返回不复权价"
 
     def __init__(self, rate_limit_per_minute: int = 80):
         """

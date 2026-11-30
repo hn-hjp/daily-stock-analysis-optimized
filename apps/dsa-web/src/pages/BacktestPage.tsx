@@ -21,6 +21,7 @@ import type {
   BacktestRunResponse,
   PerformanceMetrics,
   BacktestPhaseFilter,
+  PortfolioBacktestResult,
 } from '../types/backtest';
 import { buildDecisionActionLabelMap, getDecisionActionLabel } from '../utils/decisionAction';
 import { getMarketPhaseSummaryLabel } from '../utils/marketPhase';
@@ -225,13 +226,31 @@ const PerformanceCard: React.FC<{ metrics: PerformanceMetrics; title: string; la
           {formatUiText(text.phaseDistribution, { text: phaseText })}
         </div>
       ) : null}
+      {metrics.sampleSizeSufficient === false ? (
+        <div className="mt-3 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+          <div className="font-semibold">
+            {language === 'zh' ? '样本不足，仅供参考' : 'Insufficient sample — indicative only'}
+          </div>
+          {(metrics.reliabilityNotes || []).map((note, index) => (
+            <div key={index} className="mt-1 text-secondary-text">{note}</div>
+          ))}
+          {language === 'zh'
+            ? '胜率、平均命中天数等退化指标不得作为主排名目标。'
+            : 'Degenerate metrics (win rate, avg days to first hit) must not be primary ranking objectives.'}
+        </div>
+      ) : null}
     </Card>
   );
 };
 
 // ============ Run Summary ============
 
-const RunSummary: React.FC<{ data: BacktestRunResponse; language: UiLanguage }> = ({ data, language }) => {
+const RunSummary: React.FC<{
+  data: BacktestRunResponse;
+  language: UiLanguage;
+  onExportEvidence?: (runId: string) => void;
+  exportingEvidence?: boolean;
+}> = ({ data, language, onExportEvidence, exportingEvidence }) => {
   const text = BACKTEST_TEXT[language];
   return (
   <div className="backtest-summary animate-fade-in">
@@ -245,7 +264,276 @@ const RunSummary: React.FC<{ data: BacktestRunResponse; language: UiLanguage }> 
     {data.message && (
       <span className="label message">{data.message}</span>
     )}
+    {data.runId && (
+      <span className="label">
+        {language === 'zh' ? '证据 ID' : 'Evidence ID'}{' '}
+        <span className="value font-mono">{data.runId}</span>
+        {onExportEvidence && (
+          <button
+            type="button"
+            className="ml-2 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-secondary-text transition-colors hover:text-cyan disabled:opacity-50"
+            disabled={exportingEvidence}
+            onClick={() => onExportEvidence(data.runId as string)}
+          >
+            {exportingEvidence
+              ? (language === 'zh' ? '导出中...' : 'Exporting...')
+              : (language === 'zh' ? '导出证据 JSON' : 'Export evidence JSON')}
+          </button>
+        )}
+      </span>
+    )}
+    {data.evidenceSha256 && (
+      <span className="label message font-mono">SHA-256: {data.evidenceSha256.slice(0, 16)}…</span>
+    )}
+    {data.lookaheadStatus && (
+      <span className="label message">
+        {language === 'zh' ? '前视审计' : 'Look-ahead'}: {data.lookaheadStatus}
+        {Number(data.lookaheadDifferences || 0) > 0
+          ? ` (${data.lookaheadDifferences})`
+          : ''}
+      </span>
+    )}
   </div>
+  );
+};
+
+// ============ B1: Executable Portfolio Backtest ============
+
+const PortfolioBacktestCard: React.FC<{ language: UiLanguage }> = ({ language }) => {
+  const today = new Date().toISOString().slice(0, 10);
+  const yearAgo = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
+  const [code, setCode] = useState('000338');
+  const [strategy, setStrategy] = useState<'buy_and_hold' | 'ma_cross'>('buy_and_hold');
+  const [initialCash, setInitialCash] = useState('100000');
+  const [startDate, setStartDate] = useState(yearAgo);
+  const [endDate, setEndDate] = useState(today);
+  const [result, setResult] = useState<PortfolioBacktestResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [walkForward, setWalkForward] = useState<Record<string, unknown> | null>(null);
+  const [guardian, setGuardian] = useState<Record<string, unknown> | null>(null);
+  const [validationLoading, setValidationLoading] = useState(false);
+
+  const handleWalkForward = async () => {
+    setValidationLoading(true);
+    setError(null);
+    try {
+      setWalkForward(
+        await backtestApi.runPortfolioWalkForward({
+          code,
+          startDate,
+          endDate,
+          strategy: 'ma_cross',
+          config: { initial_cash: Number(initialCash) || 100000 },
+        }),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setValidationLoading(false);
+    }
+  };
+
+  const handleGuardian = async () => {
+    setValidationLoading(true);
+    setError(null);
+    try {
+      setGuardian(
+        await backtestApi.verifyPortfolioGuardian({
+          code,
+          startDate,
+          endDate,
+          strategy,
+          config: { initial_cash: Number(initialCash) || 100000 },
+        }),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setValidationLoading(false);
+    }
+  };
+
+  const handleRun = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const value = await backtestApi.runPortfolioBacktestFromDb({
+        code,
+        startDate,
+        endDate,
+        strategy,
+        config: { initial_cash: Number(initialCash) || 100000 },
+      });
+      setResult(value);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const summary = result?.summary;
+  const metricRows: [string, string][] = summary
+    ? [
+        [language === 'zh' ? '总收益' : 'Total return', `${Number(summary.totalReturnPct ?? 0).toFixed(2)}%`],
+        [language === 'zh' ? '年化 CAGR' : 'CAGR', summary.cagrPct == null ? '--' : `${Number(summary.cagrPct).toFixed(2)}%`],
+        ['Sharpe', summary.sharpeRatio == null ? '--' : Number(summary.sharpeRatio).toFixed(3)],
+        [language === 'zh' ? '最大回撤' : 'Max drawdown', `${Number(summary.maxDrawdownPct ?? 0).toFixed(2)}%`],
+        [language === 'zh' ? '期末权益' : 'Final equity', Number(summary.finalEquity ?? 0).toFixed(2)],
+        [language === 'zh' ? '成交 / 被拒' : 'Fills / rejected', `${Number(summary.tradeCount ?? 0)} / ${Number(summary.rejectedOrderCount ?? 0)}`],
+      ]
+    : [];
+
+  return (
+    <section className="mt-4 rounded-2xl border border-border bg-card/95 p-4 shadow-soft-card">
+      <div className="mb-1 flex items-center gap-2">
+        <span className="label-uppercase">
+          {language === 'zh' ? '可执行策略回测（独立引擎 · 只读）' : 'Executable strategy backtest (independent, read-only)'}
+        </span>
+        <Badge variant="info">B1</Badge>
+      </div>
+      <p className="mb-3 text-xs leading-5 text-muted-text">
+        {language === 'zh'
+          ? '与上方的「AI 建议事后评估」不同：这里按收盘决策、次日开盘撮合，强制 T+1、涨跌停不可成交、整手、费用与 FIFO 成本；读取本地单一口径日线，不写入任何账本。'
+          : 'Unlike the AI-advice evaluation above, this simulates next-open fills with T+1, limit-up/down refusal, whole lots, fees and FIFO costs. Reads local single-adjustment bars; writes nothing.'}
+      </p>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="space-y-1 text-xs text-secondary-text">
+          {language === 'zh' ? '股票代码' : 'Code'}
+          <input value={code} onChange={(e) => setCode(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-32`} />
+        </label>
+        <label className="space-y-1 text-xs text-secondary-text">
+          {language === 'zh' ? '策略' : 'Strategy'}
+          <select
+            value={strategy}
+            onChange={(e) => setStrategy(e.target.value as 'buy_and_hold' | 'ma_cross')}
+            className={`${BACKTEST_COMPACT_INPUT_CLASS} w-36`}
+          >
+            <option value="buy_and_hold">{language === 'zh' ? '买入持有' : 'Buy & hold'}</option>
+            <option value="ma_cross">{language === 'zh' ? 'MA5/MA20 金叉死叉' : 'MA5/MA20 cross'}</option>
+          </select>
+        </label>
+        <label className="space-y-1 text-xs text-secondary-text">
+          {language === 'zh' ? '初始资金' : 'Initial cash'}
+          <input value={initialCash} onChange={(e) => setInitialCash(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-32`} />
+        </label>
+        <label className="space-y-1 text-xs text-secondary-text">
+          {language === 'zh' ? '开始' : 'From'}
+          <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-40`} />
+        </label>
+        <label className="space-y-1 text-xs text-secondary-text">
+          {language === 'zh' ? '结束' : 'To'}
+          <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-40`} />
+        </label>
+        <button type="button" onClick={() => void handleRun()} disabled={loading} className="btn-primary h-10 px-4 text-xs">
+          {loading ? (language === 'zh' ? '运行中...' : 'Running...') : (language === 'zh' ? '运行策略回测' : 'Run strategy backtest')}
+        </button>
+        <button type="button" onClick={() => void handleWalkForward()} disabled={validationLoading} className="btn-secondary h-10 px-4 text-xs">
+          {language === 'zh' ? '滚动样本外验证' : 'Walk-forward'}
+        </button>
+        <button type="button" onClick={() => void handleGuardian()} disabled={validationLoading} className="btn-secondary h-10 px-4 text-xs">
+          {language === 'zh' ? '守护复验' : 'Guardian verify'}
+        </button>
+      </div>
+
+      {error && <div className="mt-3 text-xs text-danger">{error}</div>}
+
+      {result && !result.able && (
+        <div className="mt-3 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
+          {language === 'zh' ? '拒绝出结论：' : 'Refused to conclude: '}{result.unableReason}
+          {language === 'zh'
+            ? '（需要至少 2 根、且全部为同一明确复权口径的日线）'
+            : ' (needs >= 2 bars with one explicit adjustment basis)'}
+        </div>
+      )}
+
+      {result && result.able && summary && (
+        <div className="mt-4 space-y-3">
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-6">
+            {metricRows.map(([label, value]) => (
+              <div key={label} className="rounded-xl border border-border bg-surface/55 px-3 py-2">
+                <div className="text-xs text-muted-text">{label}</div>
+                <div className="font-mono text-sm text-foreground">{value}</div>
+              </div>
+            ))}
+          </div>
+
+          {result.trades.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="backtest-table w-full text-xs">
+                <thead>
+                  <tr>
+                    <th className="backtest-table-cell">{language === 'zh' ? '成交日' : 'Fill date'}</th>
+                    <th className="backtest-table-cell">{language === 'zh' ? '方向' : 'Side'}</th>
+                    <th className="backtest-table-cell">{language === 'zh' ? '数量' : 'Qty'}</th>
+                    <th className="backtest-table-cell">{language === 'zh' ? '价格' : 'Price'}</th>
+                    <th className="backtest-table-cell">{language === 'zh' ? '费用' : 'Fee'}</th>
+                    <th className="backtest-table-cell">{language === 'zh' ? '税' : 'Tax'}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.trades.slice(0, 8).map((trade) => (
+                    <tr key={`${trade.tradeDate}-${trade.side}`}>
+                      <td className="backtest-table-cell font-mono">{trade.tradeDate}</td>
+                      <td className="backtest-table-cell">{trade.side}</td>
+                      <td className="backtest-table-cell font-mono">{trade.quantity}</td>
+                      <td className="backtest-table-cell font-mono">{trade.price.toFixed(2)}</td>
+                      <td className="backtest-table-cell font-mono">{trade.fee.toFixed(2)}</td>
+                      <td className="backtest-table-cell font-mono">{trade.tax.toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="text-xs text-muted-text">{language === 'zh' ? '本策略在该窗口内没有成交。' : 'No fills in this window.'}</div>
+          )}
+
+          {result.rejectedOrders.length > 0 && (
+            <div className="text-xs text-warning">
+              {language === 'zh' ? '被拒订单：' : 'Rejected orders: '}
+              {result.rejectedOrders.slice(0, 3).map((item) => `${item.tradeDate} ${item.reason}`).join(' / ')}
+            </div>
+          )}
+
+          <details className="text-xs text-muted-text">
+            <summary className="cursor-pointer">{language === 'zh' ? '模型局限（3 条）' : 'Model limitations (3)'}</summary>
+            <ul className="mt-1 list-disc pl-5 leading-5">
+              {result.limitations.map((item, index) => <li key={index}>{item}</li>)}
+            </ul>
+          </details>
+        </div>
+      )}
+
+      {(walkForward || guardian) && (
+        <details className="mt-3 text-xs text-muted-text" open>
+          <summary className="cursor-pointer">
+            {language === 'zh' ? '稳健性验证（滚动样本外 / 守护）' : 'Robustness checks (walk-forward / guardian)'}
+          </summary>
+          {walkForward && (
+            <div className="mt-2 leading-5">
+              {language === 'zh' ? '滚动样本外' : 'Walk-forward'}:{' '}
+              {language === 'zh' ? '有效折' : 'folds'} {String(walkForward.nFolds ?? 0)} /{' '}
+              {String(walkForward.nPlannedFolds ?? 0)},{' '}
+              {language === 'zh' ? '跳过' : 'skipped'} {String(walkForward.nSkipped ?? 0)},{' '}
+              {language === 'zh' ? 'OOS 复利' : 'OOS compounded'} {String(walkForward.compoundedOosReturnPct ?? 0)}%,{' '}
+              {language === 'zh' ? '退化' : 'degradation'} {String(walkForward.degradation ?? '--')},{' '}
+              {language === 'zh' ? '一致性' : 'consistency'} {String(walkForward.consistency ?? '--')}
+            </div>
+          )}
+          {guardian && (
+            <div className="mt-2 leading-5">
+              {language === 'zh' ? '守护复验' : 'Guardian'}: {String(guardian.status ?? '--')}
+              {guardian.alerts && Array.isArray(guardian.alerts) && guardian.alerts.length > 0
+                ? ` — ${(guardian.alerts as string[]).join(' / ')}`
+                : ''}
+              {guardian.reason ? ` — ${String(guardian.reason)}` : ''}
+            </div>
+          )}
+        </details>
+      )}
+    </section>
   );
 };
 
@@ -262,6 +550,28 @@ const BacktestPage: React.FC = () => {
     document.title = text.documentTitle;
   }, [text.documentTitle]);
 
+  // A2: export the reproducibility evidence as a JSON file (read-only).
+  const handleExportEvidence = async (runId: string) => {
+    setExportingEvidence(true);
+    setEvidenceExportError(null);
+    try {
+      const evidence = await backtestApi.getEvidence(runId);
+      const blob = new Blob([JSON.stringify(evidence, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `backtest-evidence-${runId}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setEvidenceExportError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExportingEvidence(false);
+    }
+  };
+
   // Input state
   const [codeFilter, setCodeFilter] = useState('');
   const [analysisDateFrom, setAnalysisDateFrom] = useState('');
@@ -271,6 +581,8 @@ const BacktestPage: React.FC = () => {
   const [forceRerun, setForceRerun] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [runResult, setRunResult] = useState<BacktestRunResponse | null>(null);
+  const [exportingEvidence, setExportingEvidence] = useState(false);
+  const [evidenceExportError, setEvidenceExportError] = useState<string | null>(null);
   const [runError, setRunError] = useState<ParsedApiError | null>(null);
   const [resultsRefreshError, setResultsRefreshError] = useState<ParsedApiError | null>(null);
   const [paginationError, setPaginationError] = useState<ParsedApiError | null>(null);
@@ -687,7 +999,17 @@ const BacktestPage: React.FC = () => {
         </div>
         {runResult && (
           <div className="mt-2 max-w-4xl">
-            <RunSummary data={runResult} language={language} />
+            <RunSummary
+              data={runResult}
+              language={language}
+              onExportEvidence={(runId) => void handleExportEvidence(runId)}
+              exportingEvidence={exportingEvidence}
+            />
+            {evidenceExportError && (
+              <div className="mt-2 text-xs text-danger">
+                {language === 'zh' ? '证据导出失败：' : 'Evidence export failed: '}{evidenceExportError}
+              </div>
+            )}
           </div>
         )}
         {runError && (
@@ -859,6 +1181,7 @@ const BacktestPage: React.FC = () => {
               </p>
             </div>
           )}
+          <PortfolioBacktestCard language={language} />
         </section>
       </main>
     </div>

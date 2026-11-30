@@ -5,6 +5,9 @@ import type {
   BacktestRunResponse,
   BacktestResultsResponse,
   BacktestResultItem,
+  BacktestEvidence,
+  PortfolioBacktestRequest,
+  PortfolioBacktestResult,
   PerformanceMetrics,
   BacktestPhaseFilter,
 } from '../types/backtest';
@@ -123,5 +126,67 @@ export const backtestApi = {
       }
       throw err;
     }
+  },
+
+  /** A2: read-only reproducibility evidence for one run. */
+  getEvidence: async (runId: string): Promise<BacktestEvidence> => {
+    const response = await apiClient.get<Record<string, unknown>>(
+      `/api/v1/backtest/runs/${encodeURIComponent(runId)}/evidence`,
+    );
+    return toCamelCase<BacktestEvidence>(response.data);
+  },
+
+  /** B1: executable strategy backtest against the local daily bars (read-only). */
+  runPortfolioBacktestFromDb: async (
+    params: PortfolioBacktestRequest,
+  ): Promise<PortfolioBacktestResult> => {
+    const response = await apiClient.post<Record<string, unknown>>(
+      '/api/v1/backtest/portfolio/run-from-db',
+      {
+        code: params.code.trim(),
+        start_date: params.startDate,
+        end_date: params.endDate,
+        strategy: params.strategy || 'buy_and_hold',
+        config: params.config || {},
+      },
+    );
+    return toCamelCase<PortfolioBacktestResult>(response.data);
+  },
+
+  /** B1 follow-up: rolling IS/OOS validation (read-only). */
+  runPortfolioWalkForward: async (
+    params: PortfolioBacktestRequest & { trainDays?: number; testDays?: number; stepDays?: number },
+  ): Promise<Record<string, unknown>> => {
+    const response = await apiClient.post<Record<string, unknown>>(
+      '/api/v1/backtest/portfolio/walk-forward',
+      {
+        code: params.code.trim(),
+        start_date: params.startDate,
+        end_date: params.endDate,
+        strategy: params.strategy || 'ma_cross',
+        config: params.config || {},
+        train_days: params.trainDays || 120,
+        test_days: params.testDays || 40,
+        step_days: params.stepDays || 40,
+      },
+    );
+    return toCamelCase<Record<string, unknown>>(response.data);
+  },
+
+  /** B1 guardian: verify a published baseline without writing it back. */
+  verifyPortfolioGuardian: async (
+    params: PortfolioBacktestRequest,
+  ): Promise<Record<string, unknown>> => {
+    const response = await apiClient.post<Record<string, unknown>>(
+      '/api/v1/backtest/portfolio/guardian/verify',
+      {
+        code: params.code.trim(),
+        start_date: params.startDate,
+        end_date: params.endDate,
+        strategy: params.strategy || 'buy_and_hold',
+        config: params.config || {},
+      },
+    );
+    return toCamelCase<Record<string, unknown>>(response.data);
   },
 };

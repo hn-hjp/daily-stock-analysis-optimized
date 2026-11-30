@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -13,6 +14,7 @@ from sqlalchemy import and_, select
 from data_provider.base import canonical_stock_code, normalize_stock_code
 from src.config import get_config
 from src.core.backtest_engine import OVERALL_SENTINEL_CODE, BacktestEngine, EvaluationConfig
+from src.core.backtest_lookahead_audit import AuditCase, audit_lookahead
 from src.market_phase_summary import (
     extract_market_phase_summary,
     normalize_analysis_phase_bucket,
@@ -57,6 +59,8 @@ class BacktestService:
         limit: int = 200,
     ) -> Dict[str, Any]:
         config = get_config()
+        # A2: every run gets an id so its inputs can be audited afterwards.
+        run_id = uuid.uuid4().hex[:24]
 
         if analysis_date_from and analysis_date_to and analysis_date_from > analysis_date_to:
             raise ValueError("analysis_date_from cannot be after analysis_date_to")
@@ -103,6 +107,8 @@ class BacktestService:
         touched_codes: set[str] = set()
 
         results_to_save: List[BacktestResult] = []
+        # A2: sampled look-ahead audit inputs; never changes any result.
+        audit_cases: List[AuditCase] = []
 
         for analysis in candidates:
             processed += 1
@@ -195,6 +201,22 @@ class BacktestService:
                     config=eval_config,
                 )
 
+                try:
+                    audit_cases.append(
+                        AuditCase(
+                            analysis_date=daily_window.start_bar.date,
+                            operation_advice=analysis.operation_advice,
+                            start_price=float(daily_window.start_bar.close),
+                            forward_bars=daily_window.forward_bars,
+                            stop_loss=analysis.stop_loss,
+                            take_profit=analysis.take_profit,
+                            config=eval_config,
+                            baseline=evaluation,
+                        )
+                    )
+                except Exception as exc:  # noqa: BLE001 - audit must stay invisible
+                    logger.debug("[LookaheadAudit] case skipped: %s", exc)
+
                 status = evaluation.get("eval_status")
                 if status == "insufficient_data":
                     insufficient += 1
@@ -252,6 +274,12 @@ class BacktestService:
                     )
                 )
 
+        analysis_dates = [
+            row.analysis_date
+            for row in results_to_save
+            if getattr(row, "analysis_date", None) is not None
+        ]
+
         saved = 0
         if results_to_save:
             saved = self.repo.save_results_batch(results_to_save, replace_existing=force)
@@ -301,7 +329,7 @@ class BacktestService:
             aligned_existing_result_dates=aligned_existing_result_dates,
         )
 
-        return {
+        result: Dict[str, Any] = {
             "processed": processed,
             "saved": saved,
             "completed": completed,
@@ -311,6 +339,53 @@ class BacktestService:
             "message": diagnostics.get("message"),
             "diagnostics": diagnostics,
         }
+
+        # A2: sampled look-ahead audit. Pure computation, independent of the
+        # evidence table; any failure is reported as a status, never raised.
+        try:
+            lookahead = audit_lookahead(audit_cases)
+        except Exception as exc:  # noqa: BLE001 - defensive outer guard
+            logger.warning("[LookaheadAudit] run_id=%s failed: %s", run_id, exc)
+            lookahead = {
+                "status": "error",
+                "sampled": True,
+                "checks": [],
+                "differences": 0,
+                "error": type(exc).__name__,
+            }
+
+        # A2: evidence recording is additive and fail-open — a broken
+        # evidence table must never fail/alter the backtest itself.
+        try:
+            from src.services.backtest_evidence_service import BacktestEvidenceService
+
+            evidence = BacktestEvidenceService(self.db).record(
+                run_id=run_id,
+                lookahead=lookahead,
+                parameters={
+                    "code": query_code,
+                    "force": bool(force),
+                    "eval_window_days": int(eval_window_days),
+                    "min_age_days": int(min_age_days),
+                    "analysis_date_from": str(analysis_date_from) if analysis_date_from else None,
+                    "analysis_date_to": str(analysis_date_to) if analysis_date_to else None,
+                    "limit": limit_int,
+                    "engine_version": str(engine_version),
+                    "neutral_band_pct": neutral_band_pct,
+                },
+                stats=result,
+                analysis_dates=analysis_dates,
+            )
+        except Exception as exc:  # noqa: BLE001 - defensive double guard
+            logger.warning("[BacktestEvidence] run_id=%s record failed: %s", run_id, exc)
+            evidence = None
+        result["run_id"] = run_id
+        result["evidence_sha256"] = (
+            evidence["fingerprints"]["reproducibility_sha256"] if evidence else None
+        )
+        result["lookahead_status"] = lookahead.get("status")
+        result["lookahead_differences"] = int(lookahead.get("differences") or 0)
+        return result
 
     def _get_run_candidates(
         self,
@@ -1057,6 +1132,15 @@ class BacktestService:
 
     @staticmethod
     def _summary_to_dict(row: BacktestSummary) -> Dict[str, Any]:
+        diagnostics = json.loads(row.diagnostics_json) if row.diagnostics_json else {}
+        if not isinstance(diagnostics, dict):
+            diagnostics = {}
+        # A1: persisted summaries carry the reliability verdict inside
+        # diagnostics_json, so the read-back path exposes the same additive
+        # fields as a freshly computed summary (no schema/column change).
+        reliability = diagnostics.get("reliability") or {}
+        if not isinstance(reliability, dict):
+            reliability = {}
         return {
             "scope": row.scope,
             "code": None if row.code == OVERALL_SENTINEL_CODE else row.code,
@@ -1081,7 +1165,10 @@ class BacktestService:
             "ambiguous_rate": row.ambiguous_rate,
             "avg_days_to_first_hit": row.avg_days_to_first_hit,
             "advice_breakdown": json.loads(row.advice_breakdown_json) if row.advice_breakdown_json else {},
-            "diagnostics": json.loads(row.diagnostics_json) if row.diagnostics_json else {},
+            "diagnostics": diagnostics,
+            "sample_size_sufficient": bool(reliability.get("sample_size_sufficient")),
+            "metrics_reliable": bool(reliability.get("metrics_reliable")),
+            "reliability_notes": list(reliability.get("reliability_notes") or []),
         }
 
     @staticmethod

@@ -122,6 +122,26 @@ export type ScreeningStrategiesResponse = {
   strategyCount: number;
 };
 
+// A3: strategy files skipped by the loader are now reported by the API.
+export type ScreeningStrategyLoadError = {
+  file: string;
+  code: string;
+  errorType: string;
+  message: string;
+};
+
+export type ScreeningStrategyLoadErrorsResponse = {
+  count: number;
+  errors: ScreeningStrategyLoadError[];
+  strategiesDir: string;
+};
+
+export type ScreeningStrategyValidation = {
+  ok: boolean;
+  issues: { code: string; severity: string; message: string; errorType?: string }[];
+  strategy?: Record<string, unknown> | null;
+};
+
 export type ScreeningHotspot = {
   topic: string;
   name?: string;
@@ -422,6 +442,16 @@ export const screeningApi = {
   async getStrategies(): Promise<ScreeningStrategiesResponse> {
     const response = await apiClient.get<Record<string, unknown>>('/api/v1/screening/strategies', { timeout: SCREENING_REQUEST_TIMEOUT_MS });
     return toCamelCase<ScreeningStrategiesResponse>(response.data);
+  },
+
+  async getStrategyLoadErrors(): Promise<ScreeningStrategyLoadErrorsResponse> {
+    const response = await apiClient.get<Record<string, unknown>>('/api/v1/screening/strategies/load-errors', { timeout: SCREENING_REQUEST_TIMEOUT_MS });
+    return toCamelCase<ScreeningStrategyLoadErrorsResponse>(response.data);
+  },
+
+  async validateStrategy(yaml: string): Promise<ScreeningStrategyValidation> {
+    const response = await apiClient.post<Record<string, unknown>>('/api/v1/screening/strategies/validate', { yaml }, { timeout: SCREENING_REQUEST_TIMEOUT_MS });
+    return toCamelCase<ScreeningStrategyValidation>(response.data);
   },
 
   async getHotspots(payload: { provider?: string; top?: number; refresh?: boolean; includeDetails?: boolean } = {}): Promise<ScreeningHotspotsResponse> {

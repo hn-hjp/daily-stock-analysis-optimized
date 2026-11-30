@@ -221,6 +221,42 @@ def _schedule_stock_index_background_refresh(app: FastAPI, reason: str) -> None:
     )
 
 
+def _start_realtime_monitor(app: FastAPI) -> None:
+    """同花顺（扶摇）行情实时监控随应用启动（有 Key 且未显式关闭时）。"""
+    try:
+        from src.config import get_config
+
+        cfg = get_config()
+        if not (getattr(cfg, "fuyao_api_key", None) or "").strip():
+            return
+        if not bool(getattr(cfg, "fuyao_realtime_enabled", True)):
+            logger.info("[realtime monitor] disabled by FUYAO_REALTIME_ENABLED")
+            return
+        from src.services.realtime_monitor_service import get_monitor
+
+        status = get_monitor().start()
+        app.state.realtime_monitor = get_monitor()
+        logger.info(
+            "[realtime monitor] auto-started interval=%ss session=%s",
+            status.get("interval_seconds"), status.get("session_active"),
+        )
+    except Exception as exc:  # noqa: BLE001 - 监控失败不得阻断应用启动
+        logger.warning("[realtime monitor] auto-start failed: %s", exc)
+
+
+def _stop_realtime_monitor(app: FastAPI) -> None:
+    monitor = getattr(app.state, "realtime_monitor", None)
+    if monitor is None:
+        return
+    try:
+        monitor.stop()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[realtime monitor] stop failed: %s", exc)
+    finally:
+        if hasattr(app.state, "realtime_monitor"):
+            delattr(app.state, "realtime_monitor")
+
+
 def _load_runtime_scheduler_args() -> dict:
     raw_value = os.getenv(RUNTIME_SCHEDULER_ARGS_ENV)
     if not raw_value:
@@ -296,9 +332,12 @@ async def app_lifespan(app: FastAPI):
     from src.services.name_to_code_resolver import warmup_akshare_cache
 
     warmup_akshare_cache()
+    # 同花顺（扶摇）行情实时监控：有 Key 时随应用启动（仅交易时段内轮询）。
+    _start_realtime_monitor(app)
     try:
         yield
     finally:
+        _stop_realtime_monitor(app)
         refresh_task = getattr(app.state, "stock_index_refresh_task", None)
         if refresh_task is not None and not refresh_task.done():
             refresh_task.cancel()

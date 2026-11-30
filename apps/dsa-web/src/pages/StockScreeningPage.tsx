@@ -947,6 +947,8 @@ const StockScreeningPage: React.FC = () => {
   const [loadingStrategies, setLoadingStrategies] = useState(false);
   const [error, setError] = useScreeningMessage(language);
   const [strategyLoadError, setStrategyLoadError] = useScreeningMessage(language);
+  // A3: loader errors used to be invisible in the UI (only a log line).
+  const [strategyFileErrors, setStrategyFileErrors] = useState<{ file: string; message: string }[]>([]);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(restoredTask?.taskId ?? null);
   const [taskProgress, setTaskProgress] = useState(restoredTask?.taskId ? 10 : 0);
   const [taskMessage, setTaskMessage] = useScreeningMessage(language, (language) => restoredTask?.taskId ? SCREENING_TEXT[language].restoringTask : '');
@@ -1133,6 +1135,11 @@ const StockScreeningPage: React.FC = () => {
       const result = await screeningApi.getStrategies();
       const loadedStrategies = result.strategies || [];
       setStrategies(loadedStrategies);
+      // A3: best-effort, non-blocking. A failed diagnostic must never break
+      // the strategy list itself.
+      void screeningApi.getStrategyLoadErrors()
+        .then((diagnostic) => setStrategyFileErrors(diagnostic.errors || []))
+        .catch(() => setStrategyFileErrors([]));
       // 历史 run 的自定义/下线策略不在当前列表属预期行为，不做“回退第一项”的归一化，
       // 否则迟到的策略列表会把刚恢复好的上下文改写回默认策略。
       if (loadedStrategies.length > 0 && !historyContextStrategyRef.current) {
@@ -1923,6 +1930,20 @@ const StockScreeningPage: React.FC = () => {
             ? strategyLoadError
             : selectedStrategy?.description || copy.strategyHint}
         </div>
+        {strategyFileErrors.length > 0 ? (
+          <div className="mt-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs leading-5 text-warning">
+            <div className="font-semibold">
+              {language === 'zh'
+                ? `有 ${strategyFileErrors.length} 个策略文件加载失败（已在下拉中隐藏）`
+                : `${strategyFileErrors.length} strategy file(s) failed to load (hidden from the dropdown)`}
+            </div>
+            {strategyFileErrors.slice(0, 3).map((item) => (
+              <div key={item.file} className="mt-1 text-secondary-text">
+                {item.file}: {item.message.split('\n')[0]}
+              </div>
+            ))}
+          </div>
+        ) : null}
       </section>
 
       {loading || screenMeta ? (

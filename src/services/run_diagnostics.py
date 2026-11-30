@@ -865,6 +865,53 @@ def _notification_flow_event(
     }
 
 
+_HEALTH_SINK: Any = None
+
+
+def _record_health_sink(run: "ProviderRun") -> None:
+    """Best-effort global mirror; observational only, never affects callers."""
+    global _HEALTH_SINK
+    try:
+        if _HEALTH_SINK is None:
+            from src.services.data_source_health_service import DataSourceHealthService
+
+            _HEALTH_SINK = DataSourceHealthService()
+        _HEALTH_SINK.record_from_provider_run(run)
+    except Exception as exc:  # pragma: no cover - fail-open by contract
+        logger.debug("provider health sink skipped: %s", exc)
+
+
+def record_provider_health(
+    *,
+    data_type: str,
+    provider: str,
+    operation: str,
+    success: bool,
+    latency_ms: Optional[int] = None,
+    error_type: Optional[str] = None,
+    error_message: Optional[Any] = None,
+    record_count: Optional[int] = None,
+) -> None:
+    """只写持久化健康表，不依赖分析 run 的诊断上下文。
+
+    实时监控这类「常驻后台轮询」没有 per-request 诊断上下文，旧实现下它们的
+    provider 记录不会进入 ``/api/v1/data/source-health``（导致扶摇长期不可见）。
+    调用方需自行控制频率（例如每分钟最多一条）。
+    """
+    run = ProviderRun(
+        trace_id="health-sink",
+        data_type=data_type,
+        provider=provider,
+        operation=operation,
+        success=success,
+        latency_ms=latency_ms,
+        error_type=error_type,
+        error_message_sanitized=sanitize_diagnostic_text(error_message),
+        record_count=record_count,
+    )
+    _record_health_sink(run)
+
+
 def record_provider_run(
     *,
     data_type: str,
@@ -880,31 +927,30 @@ def record_provider_run(
     stale_seconds: Optional[int] = None,
     record_count: Optional[int] = None,
 ) -> None:
-    """Append a provider attempt to the active context without affecting callers."""
     context = get_current_diagnostic_context()
     if context is None:
         return
 
+    run = ProviderRun(
+        trace_id=context.trace_id,
+        data_type=data_type,
+        provider=provider,
+        operation=operation,
+        success=success,
+        latency_ms=latency_ms,
+        error_type=error_type,
+        error_message_sanitized=sanitize_diagnostic_text(error_message),
+        fallback_from=fallback_from,
+        fallback_to=fallback_to,
+        cache_hit=cache_hit,
+        stale_seconds=stale_seconds,
+        record_count=record_count,
+    )
     try:
-        context.record_provider_run(
-            ProviderRun(
-                trace_id=context.trace_id,
-                data_type=data_type,
-                provider=provider,
-                operation=operation,
-                success=success,
-                latency_ms=latency_ms,
-                error_type=error_type,
-                error_message_sanitized=sanitize_diagnostic_text(error_message),
-                fallback_from=fallback_from,
-                fallback_to=fallback_to,
-                cache_hit=cache_hit,
-                stale_seconds=stale_seconds,
-                record_count=record_count,
-            )
-        )
+        context.record_provider_run(run)
     except Exception as exc:  # pragma: no cover - defensive fail-open guard
         logger.warning("provider diagnostic record failed: %s", exc)
+    _record_health_sink(run)
 
 
 def record_provider_run_started(
@@ -1230,6 +1276,29 @@ def _news_component(context_snapshot: Dict[str, Any], raw_result: Dict[str, Any]
     has_retrieval_news = "news_retrieval_content" in context_snapshot
     has_snapshot_news = has_retrieval_news or "news_content" in context_snapshot
     news_result_count = context_snapshot.get("news_result_count")
+    news_search_status = str(context_snapshot.get("news_search_status") or "").strip()
+    if news_search_status == "searched_no_valid_results":
+        details = {
+            "news_search_status": news_search_status,
+            "record_count": news_result_count if isinstance(news_result_count, int) else 0,
+        }
+        if input_message:
+            details["analysis_input_status"] = input_block.get("status")
+        return _component(
+            "news",
+            label,
+            "degraded",
+            "已执行新闻检索，但主体相关性门禁后无有效结果",
+            details,
+        )
+    if news_search_status == "not_searched":
+        return _component(
+            "news",
+            label,
+            "unknown",
+            "本次未执行新闻检索",
+            {"news_search_status": news_search_status},
+        )
     if isinstance(news_result_count, int):
         if news_result_count > 0:
             if input_message:

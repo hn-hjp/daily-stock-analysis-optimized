@@ -34,6 +34,29 @@ class BacktestRunResponse(BaseModel):
     )
     message: Optional[str] = Field(None, description="空结果或降级时的诊断说明")
     diagnostics: Dict[str, Any] = Field(default_factory=dict, description="回测筛选与诊断信息")
+    # A2 additive: evidence for this run (never required by existing clients).
+    run_id: Optional[str] = Field(None, description="本轮回测的可复现证据 ID")
+    evidence_sha256: Optional[str] = Field(None, description="四类指纹的组合指纹")
+    lookahead_status: Optional[str] = Field(None, description="抽样前视审计状态")
+    lookahead_differences: int = Field(0, description="截点前可见字段的差异数")
+
+
+class BacktestEvidenceResponse(BaseModel):
+    """Read-only reproducibility evidence for one backtest run."""
+
+    run_id: str
+    created_at: Optional[str] = None
+    eval_window_days: Optional[int] = None
+    engine_version: Optional[str] = None
+    processed: Optional[int] = None
+    saved: Optional[int] = None
+    completed: Optional[int] = None
+    insufficient: Optional[int] = None
+    errors: Optional[int] = None
+    fingerprints: Dict[str, Any] = Field(default_factory=dict)
+    data_snapshot: Dict[str, Any] = Field(default_factory=dict)
+    limitations: List[str] = Field(default_factory=list)
+    details: Dict[str, Any] = Field(default_factory=dict)
 
 
 class BacktestResultItem(BaseModel):
@@ -111,3 +134,8 @@ class PerformanceMetrics(BaseModel):
 
     advice_breakdown: Dict[str, Any] = Field(default_factory=dict)
     diagnostics: Dict[str, Any] = Field(default_factory=dict)
+
+    # A1: additive reliability verdict (never suppresses the metrics above).
+    sample_size_sufficient: Optional[bool] = None
+    metrics_reliable: Optional[bool] = None
+    reliability_notes: List[str] = Field(default_factory=list)

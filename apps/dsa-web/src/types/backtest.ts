@@ -28,6 +28,61 @@ export interface BacktestRunResponse {
   appliedEvalWindowDays?: number;
   message?: string | null;
   diagnostics?: Record<string, unknown>;
+  // A2: evidence generated for this run.
+  runId?: string | null;
+  evidenceSha256?: string | null;
+  lookaheadStatus?: string | null;
+  lookaheadDifferences?: number;
+}
+
+export interface BacktestEvidence {
+  runId: string;
+  createdAt?: string | null;
+  evalWindowDays?: number | null;
+  engineVersion?: string | null;
+  processed?: number | null;
+  saved?: number | null;
+  completed?: number | null;
+  insufficient?: number | null;
+  errors?: number | null;
+  fingerprints: Record<string, string>;
+  dataSnapshot: Record<string, unknown>;
+  limitations: string[];
+  details: Record<string, unknown>;
+}
+
+// ==== B1: executable portfolio backtest ====
+
+export interface PortfolioBacktestRequest {
+  code: string;
+  startDate: string;
+  endDate: string;
+  strategy?: 'buy_and_hold' | 'ma_cross';
+  config?: Record<string, unknown>;
+}
+
+export interface PortfolioBacktestTrade {
+  tradeDate: string;
+  side: string;
+  quantity: number;
+  price: number;
+  fee: number;
+  tax: number;
+}
+
+export interface PortfolioBacktestResult {
+  engine: string;
+  code: string;
+  able: boolean;
+  unableReason?: string | null;
+  strategy?: string;
+  requestedRange?: string[];
+  summary: Record<string, number | null> | null;
+  trades: PortfolioBacktestTrade[];
+  equityCurve: { date: string; equity: number; cash: number; position: number }[];
+  rejectedOrders: { tradeDate: string; side: string; reason: string }[];
+  limitations: string[];
+  dataQuality?: Record<string, unknown>;
 }
 
 // ============ Result Item ============
@@ -109,4 +164,9 @@ export interface PerformanceMetrics {
 
   adviceBreakdown: Record<string, unknown>;
   diagnostics: Record<string, unknown>;
+
+  // A1: additive reliability verdict (never suppresses the metrics above).
+  sampleSizeSufficient?: boolean | null;
+  metricsReliable?: boolean | null;
+  reliabilityNotes?: string[];
 }

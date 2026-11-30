@@ -11,6 +11,7 @@ import math
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from src.core import price_adjustment as pa
 from src.core.backtest_engine import BacktestEngine, EvaluationConfig
 from src.repositories.decision_signal_outcome_repo import (
     DecisionSignalOutcomeRepository,
@@ -582,10 +583,15 @@ class DecisionSignalOutcomeService:
                 start_price=start_price,
             )
 
+        anchor_adjustment = pa.read_adjustment_for_anchor(start_bar)
+        forward_kwargs = (
+            {"price_adjustment": anchor_adjustment} if anchor_adjustment else {}
+        )
         forward_bars = self.stock_repo.get_forward_bars(
             code=signal.stock_code,
             analysis_date=anchor_date,
             eval_window_days=eval_days,
+            **forward_kwargs,
         )
         evaluation = BacktestEngine.evaluate_decision_signal(
             direction_expected=direction,

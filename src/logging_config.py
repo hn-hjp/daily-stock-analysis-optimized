@@ -13,7 +13,7 @@
 import logging
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -21,6 +21,8 @@ from typing import List, Optional, Tuple
 
 LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)s | %(pathname)s:%(lineno)d | %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+# 只在日志显示层固定东八区；不修改系统 TZ，避免改变 15:10 定时任务的触发时点。
+LOG_DISPLAY_TIMEZONE = timezone(timedelta(hours=8), name="UTC+08:00")
 _ALLOWED_LOG_LEVELS = {
     'DEBUG': logging.DEBUG,
     'INFO': logging.INFO,
@@ -37,6 +39,13 @@ class RelativePathFormatter(logging.Formatter):
     def __init__(self, fmt=None, datefmt=None, relative_to=None):
         super().__init__(fmt, datefmt)
         self.relative_to = Path(relative_to) if relative_to else Path.cwd()
+
+    def formatTime(self, record, datefmt=None):
+        """按东八区显示日志时间，与系统 TZ / 定时任务时点解耦。"""
+        localized = datetime.fromtimestamp(record.created, tz=LOG_DISPLAY_TIMEZONE)
+        if datefmt:
+            return localized.strftime(datefmt)
+        return localized.strftime("%Y-%m-%d %H:%M:%S") + f",{int(record.msecs):03d}"
 
     def format(self, record):
         # 将绝对路径转为相对路径
@@ -113,7 +122,7 @@ def setup_logging(
     log_path.mkdir(parents=True, exist_ok=True)
 
     # 日志文件路径（按日期分文件）
-    today_str = datetime.now().strftime('%Y%m%d')
+    today_str = datetime.now(LOG_DISPLAY_TIMEZONE).strftime('%Y%m%d')
     log_file = log_path / f"{log_prefix}_{today_str}.log"
     debug_log_file = log_path / f"{log_prefix}_debug_{today_str}.log"
 
