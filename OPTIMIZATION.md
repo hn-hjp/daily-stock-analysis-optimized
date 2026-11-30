@@ -7,7 +7,7 @@
 | 上游仓库 | <https://github.com/ZhuLinsen/daily_stock_analysis> |
 | 上游快照 | `C:/dsa/repo.zip` 中 `daily_stock_analysis-main/`，main 分支，2026-11-25 下载，1498 条目 / 1339 文件 |
 | 本地部署根 | `C:/dsa/app`（由上述 zip 解压，无 git 历史） |
-| 优化时间 | 2026-11-26 ~ 2026-11-27 |
+| 优化时间 | 2026-11-26 ~ 2026-11-30（§8 为 2026-11-28~30 增量提升） |
 | 目标仓库 | <https://github.com/hn-hjp/daily-stock-analysis-optimized>（公开） |
 | 基线可靠性 | 上游 zip 中的 `LICENSE` 与本地字节完全一致；本地为上游超集，无上游文件缺失 |
 | 差异补丁 | `patches/upstream-to-optimized.diff`（统一 diff，CRLF 已规范化为 LF） |
@@ -196,3 +196,32 @@ git apply --ignore-whitespace /path/to/patches/upstream-to-optimized.diff
 - 引用规范与可直接复制的署名文本见 `UPSTREAM.md`、`NOTICE`。
 
 > 本仓库为个人二次开发版本，与上游作者无隶属或背书关系；仅供学习与技术交流，不构成投资建议。
+
+---
+
+## 8. 2026-11-28 ~ 11-30 增量提升（本次重新整理发布）
+
+> §1~§7 的规模统计为 2026-11-26/27 首次发布基线；本节记录其后对 `C:/dsa/app` 的后续改动。
+
+| 项 | 值 |
+|---|---|
+| 提升时间 | 2026-11-28 ~ 2026-11-30 |
+| 重新发布通道 | GitHub REST Git Data API（`api.github.com`）；本机 `github.com` git 智能 HTTP 端点经代理返回 502、直连无响应，`dsa_publish.py` 的 `git push` 不可用 |
+| 源码一致性 | 发布前对 `main` 全量校验：1318 个可发布文本文件逐字节一致，`MISMATCHES 0` |
+| 本次重发产物 | 同步后的源码、重新生成的 `patches/upstream-to-optimized.diff`（145 个 diff 段）、本节说明 |
+| 提交历史 | 不改写既有提交；以新提交追加，父提交为当时的 `main` HEAD |
+
+### 8.1 结论可信度加固
+
+- 选股行情复用去重；复权口径隔离（`forward/backward/none/unknown/dynamic`、`price_adjustment`、`source_batch_id`）与读路径接入；分析器缺省数据显式降级（`UNKNOWN` / `NEUTRAL` / `data_quality_flags`）；批次指纹、前视审计 `audit_lookahead()`。
+- 回测：历史 AI 建议 T+N 评估、样本量可靠性、策略加载回执、证据 SHA-256、组合回测 / 滚动前推 / guardian；日志与运行时间统一 UTC+8。
+
+### 8.2 数据源（P0 / P1 / P2）
+
+- 基本面超时预算、`data_source_health` 持久化、分红事件与 `adj_factor` 回退；市场快照 `market_light_daily_snapshots` 纳入回测证据 `market_context` 与 `reproducibility_sha256`；A 股结构化新闻来源、主体相关性门禁与 `news_search_status`。
+- 同花顺扶摇数据源：`data_provider/fuyao_client.py` / `fuyao_fetcher.py`，声明 `adjust=none`，按 DSA 口径做跨源抽样校验；真实取数 17 根 bar / 5 run / 4 代码全部 `status=ok`、偏差 0.0%、`divergent=0`。
+
+### 8.3 其它与边界
+
+- 看板与实时监控、选股扶摇快照、`DataFetcherManager` 单例化、ETF 报价回退，以及对应测试与端点。
+- 边界：跨源抽样不是全量对账；扶摇财务三表 / 交易日历 / 官方因子未接入生产链；`.env` 含明文扶摇 Key，未纳入版本控制；未宣称全量测试通过，部署后请按自身配置重新验证。
