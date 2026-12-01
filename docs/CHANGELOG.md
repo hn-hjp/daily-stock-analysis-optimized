@@ -2522,7 +2522,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ---
 
 [Unreleased]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.36.0...HEAD
-[3.36.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.35.0...v3.36.0
+[3.36.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/releases/tag/v3.36.0
 [3.32.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.31.0...v3.32.0
 [3.31.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.30.0...v3.31.0
 [3.30.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.29.0...v3.30.0
