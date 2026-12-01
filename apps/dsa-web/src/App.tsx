@@ -16,6 +16,7 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { UiLanguageProvider, useUiLanguage } from './contexts/UiLanguageContext';
 import { useAgentChatStore } from './stores/agentChatStore';
 import { resolveLoginRedirect } from './utils/loginRedirect';
+import { AssistantLauncher } from './assistant/AssistantLauncher';
 import './App.css';
 
 const HomePage = lazy(() => import('./pages/HomePage'));
@@ -84,6 +85,7 @@ const AppContent: React.FC = () => {
   return (
     <Shell>
       <RouteOutletBoundary />
+      <AssistantLauncher />
     </Shell>
   );
 };

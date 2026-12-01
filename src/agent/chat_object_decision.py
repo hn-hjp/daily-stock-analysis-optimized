@@ -66,8 +66,19 @@ def object_mentions(text: str, registry: IndexRegistry, lookup: dict) -> tuple[O
         folded += part
         positions.extend([offset] * len(part))
     for name, rows in lookup["names"].items():
-        for occurrence in re.finditer(re.escape(name), folded):
-            start, end = positions[occurrence.start()], positions[occurrence.end() - 1] + 1
+        # 字面量子串匹配，语义等价于 re.finditer(re.escape(name), folded)
+        # (不重叠、从上一次匹配结束处继续)，但避免为每个名称编译一次正则：
+        # 名称表 3 万+ 条时，海量 re.compile 会长时间占用 GIL 并阻塞
+        # asyncio 事件循环，导致整个服务失去响应。
+        name_len = len(name)
+        search_from = 0
+        while True:
+            hit = folded.find(name, search_from)
+            if hit < 0:
+                break
+            stop = hit + name_len
+            search_from = stop
+            start, end = positions[hit], positions[stop - 1] + 1
             if (not _has_ascii_token_boundaries(text, start, end)
                     and not any(code.end == start or code.start == end for code in codes)):
                 continue

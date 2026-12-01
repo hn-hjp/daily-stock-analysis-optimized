@@ -13,6 +13,7 @@ from fastapi import APIRouter
 
 from api.v1.endpoints import (
     agent,
+    assistant,
     alerts,
     screening,
     market_sentiment,
@@ -134,4 +135,11 @@ router.include_router(
 router.include_router(
     health.router,
     tags=["Health"]
+)
+
+# TSP AI 助手移植模块(自包含, 删除 src/assistant 与本行即可整体卸载)
+router.include_router(
+    assistant.router,
+    prefix="/assistant",
+    tags=["AI Assistant"]
 )

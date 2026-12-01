@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
 from api.deps import get_agent_chat_session_service
 from api.v1.schemas.system_config import AgentBackendStatusResponse
@@ -340,7 +341,10 @@ async def get_chat_session_messages(
     session_service: AgentChatSessionService = Depends(get_agent_chat_session_service),
 ):
     """获取单个会话的完整消息"""
-    detail = session_service.get_session_detail(
+    # 会话详情会遍历全部历史消息做对象判定（CPU 密集），放到线程池执行，
+    # 避免任何同步耗时调用阻塞 asyncio 事件循环而拖死整个服务。
+    detail = await run_in_threadpool(
+        session_service.get_session_detail,
         session_id,
         limit,
     )
