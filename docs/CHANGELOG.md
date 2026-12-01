@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-> Release notes are generated from merged PRs and archived here by version. For the published notes, see [GitHub Releases](https://github.com/ZhuLinsen/daily_stock_analysis/releases).
+> Release notes are generated from merged PRs and archived here by version. For the published notes, see [GitHub Releases](https://github.com/hn-hjp/daily-stock-analysis-optimized/releases).
 
 ## [Unreleased]
 
@@ -2398,26 +2398,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - 核心 API：支持 `/analysis` (触发分析), `/tasks` (查询进度), `/health` (健康检查)
   - 交互界面：支持页面直接输入代码并触发分析，实时展示进度
   - 运行模式：新增 `--webui-only` 模式，仅启动 Web 服务
-  - 解决了 [#70](https://github.com/ZhuLinsen/daily_stock_analysis/issues/70) 的核心需求（提供触发分析的接口）
-- ⚙️ GitHub Actions 配置灵活性增强（[#79](https://github.com/ZhuLinsen/daily_stock_analysis/issues/79)）
+  - 解决了 [#70](https://github.com/hn-hjp/daily-stock-analysis-optimized/issues/70) 的核心需求（提供触发分析的接口）
+- ⚙️ GitHub Actions 配置灵活性增强（[#79](https://github.com/hn-hjp/daily-stock-analysis-optimized/issues/79)）
   - 支持从 Repository Variables 读取非敏感配置（如 STOCK_LIST, GEMINI_MODEL）
   - 保持对 Secrets 的向下兼容
 
 ### 修复
-- 🐛 修复企业微信/飞书报告截断问题（[#73](https://github.com/ZhuLinsen/daily_stock_analysis/issues/73)）
+- 🐛 修复企业微信/飞书报告截断问题（[#73](https://github.com/hn-hjp/daily-stock-analysis-optimized/issues/73)）
   - 移除 notification.py 中不必要的长度硬截断逻辑
   - 依赖底层自动分片机制处理长消息
-- 🐛 修复 GitHub Workflow 环境变量缺失（[#80](https://github.com/ZhuLinsen/daily_stock_analysis/issues/80)）
+- 🐛 修复 GitHub Workflow 环境变量缺失（[#80](https://github.com/hn-hjp/daily-stock-analysis-optimized/issues/80)）
   - 修复 `CUSTOM_WEBHOOK_BEARER_TOKEN` 未正确传递到 Runner 的问题
 
 ## [1.5.0] - 2026-01-17
 
 ### 新增
-- 📲 单股推送模式（[#55](https://github.com/ZhuLinsen/daily_stock_analysis/issues/55)）
+- 📲 单股推送模式（[#55](https://github.com/hn-hjp/daily-stock-analysis-optimized/issues/55)）
   - 每分析完一只股票立即推送，不用等全部分析完
   - 命令行参数：`--single-notify`
   - 环境变量：`SINGLE_STOCK_NOTIFY=true`
-- 🔐 自定义 Webhook Bearer Token 认证（[#51](https://github.com/ZhuLinsen/daily_stock_analysis/issues/51)）
+- 🔐 自定义 Webhook Bearer Token 认证（[#51](https://github.com/hn-hjp/daily-stock-analysis-optimized/issues/51)）
   - 支持需要 Token 认证的 Webhook 端点
   - 环境变量：`CUSTOM_WEBHOOK_BEARER_TOKEN`
 
@@ -2521,77 +2521,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
-[Unreleased]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.36.0...HEAD
-[3.36.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.35.0...v3.36.0
-[3.32.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.31.0...v3.32.0
-[3.31.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.30.0...v3.31.0
-[3.30.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.29.0...v3.30.0
-[3.29.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.28.0...v3.29.0
-[3.28.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.27.0...v3.28.0
-[3.27.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.26.1...v3.27.0
-[3.26.1]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.25.0...v3.26.1
-[3.25.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.24.1...v3.25.0
-[3.24.1]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.24.0...v3.24.1
-[3.24.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.23.0...v3.24.0
-[3.23.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.22.0...v3.23.0
-[3.22.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.21.1...v3.22.0
-[3.21.1]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.21.0...v3.21.1
-[3.21.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.20.0...v3.21.0
-[3.20.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.19.0...v3.20.0
-[3.19.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.18.0...v3.19.0
-[3.18.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.17.1...v3.18.0
-[3.17.1]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.17.0...v3.17.1
-[3.17.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.16.0...v3.17.0
-[3.16.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.15.0...v3.16.0
-[3.15.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.14.2...v3.15.0
-[3.14.2]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.14.1...v3.14.2
-[3.14.1]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.14.0...v3.14.1
-[3.14.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.13.0...v3.14.0
-[3.13.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.12.0...v3.13.0
-[3.12.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.11.0...v3.12.0
-[3.11.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.10.1...v3.11.0
-[3.10.1]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.10.0...v3.10.1
-[3.10.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.9.0...v3.10.0
-[3.9.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.8.0...v3.9.0
-[3.8.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.7.0...v3.8.0
-[3.7.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.6.0...v3.7.0
-[3.6.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.5.0...v3.6.0
-[3.5.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.4.10...v3.5.0
-[3.4.10]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.4.9...v3.4.10
-[3.4.9]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.4.8...v3.4.9
-[3.4.8]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.4.7...v3.4.8
-[3.4.7]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.4.0...v3.4.7
-[3.4.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.3.22...v3.4.0
-[3.3.22]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.3.12...v3.3.22
-[3.3.12]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.2.11...v3.3.12
-[3.2.11]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.2.10...v3.2.11
-[2.3.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.2.5...v2.3.0
-[2.2.5]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.2.4...v2.2.5
-[2.2.4]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.2.3...v2.2.4
-[2.2.3]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.2.2...v2.2.3
-[2.2.2]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.2.1...v2.2.2
-[2.2.1]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.2.0...v2.2.1
-[2.2.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.14...v2.2.0
-[2.1.14]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.13...v2.1.14
-[2.1.13]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.12...v2.1.13
-[2.1.12]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.11...v2.1.12
-[2.1.11]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.10...v2.1.11
-[2.1.10]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.9...v2.1.10
-[2.1.9]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.8...v2.1.9
-[2.1.8]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.7...v2.1.8
-[2.1.7]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.6...v2.1.7
-[2.1.6]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.5...v2.1.6
-[2.1.5]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.4...v2.1.5
-[2.1.4]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.3...v2.1.4
-[2.1.3]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.2...v2.1.3
-[2.1.2]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.1...v2.1.2
-[2.1.1]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.1.0...v2.1.1
-[2.1.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v2.0.0...v2.1.0
-[2.0.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v1.6.0...v2.0.0
-[1.6.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v1.5.0...v1.6.0
-[1.5.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v1.4.0...v1.5.0
-[1.4.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v1.3.0...v1.4.0
-[1.3.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v1.2.0...v1.3.0
-[1.2.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v1.1.0...v1.2.0
-[1.1.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/ZhuLinsen/daily_stock_analysis/releases/tag/v1.0.0
+[Unreleased]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.36.0...HEAD
+[3.36.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.35.0...v3.36.0
+[3.32.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.31.0...v3.32.0
+[3.31.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.30.0...v3.31.0
+[3.30.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.29.0...v3.30.0
+[3.29.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.28.0...v3.29.0
+[3.28.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.27.0...v3.28.0
+[3.27.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.26.1...v3.27.0
+[3.26.1]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.25.0...v3.26.1
+[3.25.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.24.1...v3.25.0
+[3.24.1]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.24.0...v3.24.1
+[3.24.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.23.0...v3.24.0
+[3.23.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.22.0...v3.23.0
+[3.22.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.21.1...v3.22.0
+[3.21.1]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.21.0...v3.21.1
+[3.21.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.20.0...v3.21.0
+[3.20.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.19.0...v3.20.0
+[3.19.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.18.0...v3.19.0
+[3.18.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.17.1...v3.18.0
+[3.17.1]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.17.0...v3.17.1
+[3.17.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.16.0...v3.17.0
+[3.16.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.15.0...v3.16.0
+[3.15.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.14.2...v3.15.0
+[3.14.2]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.14.1...v3.14.2
+[3.14.1]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.14.0...v3.14.1
+[3.14.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.13.0...v3.14.0
+[3.13.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.12.0...v3.13.0
+[3.12.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.11.0...v3.12.0
+[3.11.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.10.1...v3.11.0
+[3.10.1]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.10.0...v3.10.1
+[3.10.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.9.0...v3.10.0
+[3.9.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.8.0...v3.9.0
+[3.8.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.7.0...v3.8.0
+[3.7.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.6.0...v3.7.0
+[3.6.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.5.0...v3.6.0
+[3.5.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.4.10...v3.5.0
+[3.4.10]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.4.9...v3.4.10
+[3.4.9]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.4.8...v3.4.9
+[3.4.8]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.4.7...v3.4.8
+[3.4.7]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.4.0...v3.4.7
+[3.4.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.3.22...v3.4.0
+[3.3.22]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.3.12...v3.3.22
+[3.3.12]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.2.11...v3.3.12
+[3.2.11]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v3.2.10...v3.2.11
+[2.3.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.2.5...v2.3.0
+[2.2.5]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.2.4...v2.2.5
+[2.2.4]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.2.3...v2.2.4
+[2.2.3]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.2.2...v2.2.3
+[2.2.2]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.2.1...v2.2.2
+[2.2.1]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.2.0...v2.2.1
+[2.2.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.14...v2.2.0
+[2.1.14]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.13...v2.1.14
+[2.1.13]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.12...v2.1.13
+[2.1.12]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.11...v2.1.12
+[2.1.11]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.10...v2.1.11
+[2.1.10]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.9...v2.1.10
+[2.1.9]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.8...v2.1.9
+[2.1.8]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.7...v2.1.8
+[2.1.7]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.6...v2.1.7
+[2.1.6]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.5...v2.1.6
+[2.1.5]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.4...v2.1.5
+[2.1.4]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.3...v2.1.4
+[2.1.3]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.2...v2.1.3
+[2.1.2]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.1...v2.1.2
+[2.1.1]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.1.0...v2.1.1
+[2.1.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v2.0.0...v2.1.0
+[2.0.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v1.6.0...v2.0.0
+[1.6.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v1.5.0...v1.6.0
+[1.5.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v1.4.0...v1.5.0
+[1.4.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/hn-hjp/daily-stock-analysis-optimized/releases/tag/v1.0.0
