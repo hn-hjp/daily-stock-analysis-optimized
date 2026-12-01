@@ -47,6 +47,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - [修复] 持仓页浮动盈亏与收益率改用 A 股习惯的红涨绿跌配色，新增 `text-price-up` / `text-price-down` 工具类并复用 `--home-price-up` / `--home-price-down` 变量，收益为 0 时保持中性色，与个股页保持一致。
 - [修复] 为 MiniMax-M3.1-Flash 推理模型在部署层自动合并默认 `reasoning_effort=low`（保留 YAML deployment 原有 `extra_body` 路由/隐私参数及用户显式推理设置），避免隐藏推理耗尽 `max_tokens` 后返回 HTTP 200 但内容为空。
 
+## [3.36.0] - 2026-12-01
+
+- [新功能] 移植全站 AI 助手：新增 `src/assistant/` 与 `api/v1/endpoints/assistant.py`，提供 NDJSON 流式工具循环、94 个 DSA 工具（含 `dsa_api_catalog` / `dsa_api` / `list_dsa_pages` / `navigate_page`）、会话持久化、页面上下文注入与动作免确认执行；前端新增 `apps/dsa-web/src/assistant/`，在全部路由常驻悬浮助手；`api/v1/router.py` 注册助手路由，`apps/dsa-web/src/App.tsx` 挂载全局入口。
+- [修复] `src/agent/chat_object_decision.py` 的 `object_mentions` 改用字面量 `find` 循环替代对 3 万余条名称逐条 `re.finditer` 的正则编译，消除 CPU 密集同步调用长时间占用 GIL、拖死全站的 P1 缺陷；`api/v1/endpoints/agent.py` 会话详情改 `run_in_threadpool` 执行，避免阻塞 asyncio 事件循环。
+- [改进] 新增 `src/services/retention_service.py` 与 `RETENTION_*` 配置项，定时清理过期的观测/日志表记录；回测候选扫描增加 `max_scanned` 上限保护；告警规则空闲态日志由 INFO 降为 DEBUG；`tests/conftest.py` 增加进程级单例与环境隔离，多项测试补充 Windows 平台兼容处理。
+- [改进] 安装 `wkhtmltox` 并写入系统级 PATH，恢复历史报告分享图片生成；Web 前端构建产物按仓库约定不入库，本机已生效。
+
 ## [3.35.0] - 2026-11-16
 
 ### 发布亮点
@@ -2514,7 +2521,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
-[Unreleased]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.32.0...HEAD
+[Unreleased]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.36.0...HEAD
+[3.36.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.35.0...v3.36.0
 [3.32.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.31.0...v3.32.0
 [3.31.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.30.0...v3.31.0
 [3.30.0]: https://github.com/ZhuLinsen/daily_stock_analysis/compare/v3.29.0...v3.30.0
