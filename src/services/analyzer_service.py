@@ -4,7 +4,15 @@
 A股自选股智能分析系统 - 分析服务层
 ===================================
 
-职责：
+.. deprecated::
+    本模块为历史遗留的早期服务封装，**当前生产链路不再调用**：
+    - 单股/批量分析走 ``src.services.analysis_service.AnalysisService``；
+    - 大盘复盘走 ``src.core.market_review.run_market_review``（由 ``main.py`` 编排）。
+    现存 ``analyze_stock`` / ``analyze_stocks`` / ``perform_market_review``
+    仅为兼容 ``tests/test_analyzer_service_market_review.py`` 而保留，请勿在新代码中
+    引入对本模块的依赖；待对应测试迁移或删除后可整体下线本文件。
+
+历史职责：
 1. 封装核心分析逻辑，支持多调用方（CLI、WebUI、Bot）
 2. 提供清晰的API接口，不依赖于命令行参数
 3. 支持依赖注入，便于测试和扩展

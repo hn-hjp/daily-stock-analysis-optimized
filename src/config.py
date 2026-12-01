@@ -1193,6 +1193,12 @@ class Config:
     agent_event_monitor_interval_minutes: int = 5  # Polling interval for event monitor background checks
     agent_event_alert_rules_json: str = ""  # JSON array of serialized EventMonitor rules
 
+    # === 观测/日志表留存清理（P3-6）===
+    retention_prune_enabled: bool = False  # Periodically prune expired telemetry rows
+    retention_health_days: int = 30  # Retention for data_source_health rows
+    retention_usage_days: int = 90  # Retention for llm_usage rows
+    retention_alert_days: int = 30  # Retention for alert_notifications rows
+
     # === 通知配置（可同时配置多个，全部推送）===
     
     # 企业微信 Webhook
@@ -2255,6 +2261,19 @@ class Config:
                 minimum=1,
             ),
             agent_event_alert_rules_json=os.getenv('AGENT_EVENT_ALERT_RULES_JSON', ''),
+            retention_prune_enabled=os.getenv('RETENTION_PRUNE_ENABLED', 'false').lower() == 'true',
+            retention_health_days=parse_env_int(
+                os.getenv('RETENTION_HEALTH_DAYS'), 30,
+                field_name='RETENTION_HEALTH_DAYS', minimum=0,
+            ),
+            retention_usage_days=parse_env_int(
+                os.getenv('RETENTION_USAGE_DAYS'), 90,
+                field_name='RETENTION_USAGE_DAYS', minimum=0,
+            ),
+            retention_alert_days=parse_env_int(
+                os.getenv('RETENTION_ALERT_DAYS'), 30,
+                field_name='RETENTION_ALERT_DAYS', minimum=0,
+            ),
             wechat_webhook_url=os.getenv('WECHAT_WEBHOOK_URL'),
             feishu_webhook_url=os.getenv('FEISHU_WEBHOOK_URL'),
             feishu_webhook_secret=os.getenv('FEISHU_WEBHOOK_SECRET'),

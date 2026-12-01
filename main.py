@@ -2226,6 +2226,27 @@ def main(argv: Optional[List[str]] = None) -> int:
                     "name": "agent_event_monitor",
                 })
 
+            if getattr(config, "retention_prune_enabled", False):
+                from src.services.retention_service import RetentionService
+
+                retention_service = RetentionService(
+                    retention_days={
+                        "data_source_health": config.retention_health_days,
+                        "llm_usage": config.retention_usage_days,
+                        "alert_notifications": config.retention_alert_days,
+                    },
+                )
+
+                def retention_task() -> None:
+                    retention_service.prune_expired()
+
+                background_tasks.append({
+                    "task": retention_task,
+                    "interval_seconds": 24 * 3600,
+                    "run_immediately": False,
+                    "name": "retention_prune",
+                })
+
             schedule_kwargs = {
                 "task": scheduled_task,
                 "schedule_time": config.schedule_time,

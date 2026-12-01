@@ -10,7 +10,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from contextvars import copy_context
 from functools import wraps
-from typing import Any, TypeVar
+from typing import Any, List, Optional, TypeVar
 from warnings import warn
 
 import anyio.to_thread
@@ -249,3 +249,67 @@ class _ThreadlessTestClient:
 
 fastapi.testclient.TestClient = _ThreadlessTestClient
 starlette.testclient.TestClient = _ThreadlessTestClient
+
+
+# ---------------------------------------------------------------------------
+# Process-wide singleton / environment isolation (P2-1)
+#
+# Several production components are process-level singletons (config, DB
+# manager, fetcher manager, search service, caches, ...). Without resetting
+# them between tests, state leaks across cases and order-dependent failures
+# appear in the full suite. The targets below expose idempotent reset helpers
+# explicitly marked "for tests". Imports are deferred so merely collecting
+# tests does not pull production modules in at conftest import time; each reset
+# is best-effort so a missing/renamed helper cannot break the whole suite.
+# ---------------------------------------------------------------------------
+
+import importlib
+import os
+
+import pytest
+
+# (module, class-or-None, reset-callable name)
+_RESET_TARGETS: List[tuple[str, Optional[str], str]] = [
+    ("src.config", "Config", "reset_instance"),
+    ("src.storage", "DatabaseManager", "reset_instance"),
+    ("data_provider.base", "DataFetcherManager", "reset_shared_instance"),
+    ("src.agent.tools.data_tools", None, "reset_fetcher_manager"),
+    ("src.search_service", None, "reset_search_service"),
+    ("src.search_service", "SearXNGSearchProvider", "reset_public_instance_cache"),
+    ("src.agent.factory", None, "reset_tool_registry"),
+    ("src.notification_noise", None, "reset_notification_noise_state"),
+    ("src.services.intelligence_service", "IntelligenceService", "reset_auto_fetch_state"),
+    ("src.services.dashboard_universe", None, "clear_cache"),
+]
+
+
+def _reset_process_singletons() -> None:
+    for module_name, class_name, attr_name in _RESET_TARGETS:
+        label = f"{module_name}.{class_name + '.' if class_name else ''}{attr_name}"
+        try:
+            module = importlib.import_module(module_name)
+            owner = getattr(module, class_name) if class_name else module
+            getattr(owner, attr_name)()
+        except Exception as exc:  # noqa: BLE001 - isolation is best-effort
+            warn(f"test-isolation reset skipped for {label}: {exc}", stacklevel=2)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_process_state():
+    """Reset shared singletons and restore environment around every test.
+
+    The environment is snapshotted and restored rather than cleared wholesale:
+    system variables such as PATH/HOME must survive, while variables a test
+    added or mutated are rolled back to their pre-test values.
+    """
+    env_snapshot = dict(os.environ)
+    _reset_process_singletons()
+    try:
+        yield
+    finally:
+        _reset_process_singletons()
+        try:
+            os.environ.clear()
+            os.environ.update(env_snapshot)
+        except Exception as exc:  # noqa: BLE001 - best-effort env restore
+            warn(f"environment restore failed: {exc}", stacklevel=2)

@@ -415,6 +415,9 @@ class BacktestService:
         matched: List[Any] = []
         offset = 0
         page_size = min(max(limit, 200), 1000)
+        # 扫描上限保护：日期选择性极差时避免无界翻页全表扫描。
+        max_scanned = max(limit * 10, 5000)
+        scanned = 0
 
         while len(matched) < limit:
             batch = self.repo.get_candidates(
@@ -437,7 +440,8 @@ class BacktestService:
                 )
             )
             offset += len(batch)
-            if len(batch) < page_size:
+            scanned += len(batch)
+            if len(batch) < page_size or scanned >= max_scanned:
                 break
 
         return matched[:limit]

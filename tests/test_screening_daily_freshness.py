@@ -32,17 +32,25 @@ def _freeze_time(monkeypatch, value):
 
 @contextmanager
 def _timezone(name):
+    """Switch the process TZ.
+
+    ``time.tzset()`` only exists on Unix; on Windows the C runtime does not
+    re-read ``TZ`` after startup, so we keep the env var for parity but skip
+    the (missing) tzset call rather than raising ``AttributeError``.
+    """
     previous = os.environ.get("TZ")
     try:
         os.environ["TZ"] = name
-        time.tzset()
+        if os.name != "nt":
+            time.tzset()
         yield
     finally:
         if previous is None:
             os.environ.pop("TZ", None)
         else:
             os.environ["TZ"] = previous
-        time.tzset()
+        if os.name != "nt":
+            time.tzset()
 
 
 def _history(last_date, code="000001"):

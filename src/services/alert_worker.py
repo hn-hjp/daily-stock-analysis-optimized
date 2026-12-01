@@ -137,7 +137,9 @@ class AlertWorker:
         runtime_rules = self._load_runtime_rules(config)
         stats["loaded"] = len(runtime_rules)
         if not runtime_rules:
-            logger.info("[AlertWorker] No active alert rules loaded")
+            # No configured rules is the common idle state; keep this on DEBUG
+            # so the 5-minute monitor cycle does not repeat an INFO line each run.
+            logger.debug("[AlertWorker] No active alert rules loaded")
             return stats
 
         monitor = EventMonitor()

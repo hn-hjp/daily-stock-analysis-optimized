@@ -5,9 +5,16 @@ from __future__ import annotations
 
 import importlib.util
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+
+# Creating symbolic links on Windows requires Developer Mode or an elevated
+# shell; without that privilege Path.symlink_to() raises WinError 1314. These
+# two cases exercise symlink detection, so skip them on Windows where the link
+# cannot be created in a normal test runner.
+_SYMLINK_SUPPORTED = sys.platform != "win32"
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +36,7 @@ def test_ensure_symlink_target_rejects_windows_text_stub(tmp_path: Path, monkeyp
     assert exc_info.value.code == 1
 
 
+@pytest.mark.skipif(not _SYMLINK_SUPPORTED, reason="symlink creation needs privilege on Windows")
 def test_materialized_claude_skills_compatibility_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(check_ai_assets, "ROOT", tmp_path)
     check_ai_assets.SKILLS_DIR = tmp_path / ".agents" / "skills"
@@ -46,6 +54,7 @@ def test_materialized_claude_skills_compatibility_entry(tmp_path: Path, monkeypa
     check_ai_assets.ensure_symlinks()
 
 
+@pytest.mark.skipif(not _SYMLINK_SUPPORTED, reason="symlink creation needs privilege on Windows")
 def test_ensure_product_skill_copies_rejects_symlink(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
