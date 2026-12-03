@@ -85,6 +85,7 @@ def test_thscode_covers_sh_sz_bse_and_sh_b_share():
     assert fc.to_thscode("600519") == "600519.SH"
     assert fc.to_thscode("000001") == "000001.SZ"
     assert fc.to_thscode("300750") == "300750.SZ"
+    assert fc.to_thscode("159272") == "159272.SZ"  # 深市 ETF
     assert fc.to_thscode("920748") == "920748.BJ"
     assert fc.to_thscode("430047") == "430047.BJ"
     assert fc.to_thscode("900901") == "900901.SH"  # 沪 B，不是北交所

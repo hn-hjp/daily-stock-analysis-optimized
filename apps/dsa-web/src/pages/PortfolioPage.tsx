@@ -2148,7 +2148,7 @@ const PortfolioPage: React.FC = () => {
               </label>
             </div>
             <div className="grid grid-cols-2 gap-2 items-center">
-              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={snapshotAsOf} title="期初建仓日期"
+              <input className={PORTFOLIO_INPUT_CLASS} type="date" value={snapshotAsOf} aria-label="期初建仓日期"
                 onChange={(e) => setSnapshotAsOf(e.target.value)} />
               <div className="flex items-center gap-2 text-xs text-secondary">
                 <input id="snapshot-dry-run" type="checkbox" checked={snapshotDryRun} onChange={(e) => setSnapshotDryRun(e.target.checked)} />

@@ -114,6 +114,8 @@ export type ScreeningStrategy = {
   analysisSkills?: string[];
   marketScope?: string[];
   market?: string;
+  source?: 'builtin' | 'custom' | string;
+  yaml?: string;
 };
 
 export type ScreeningStrategiesResponse = {
@@ -140,6 +142,14 @@ export type ScreeningStrategyValidation = {
   ok: boolean;
   issues: { code: string; severity: string; message: string; errorType?: string }[];
   strategy?: Record<string, unknown> | null;
+};
+
+export type ScreeningCustomStrategy = {
+  enabled?: boolean;
+  name: string;
+  file?: string;
+  yaml: string;
+  source?: string;
 };
 
 export type ScreeningHotspot = {
@@ -452,6 +462,25 @@ export const screeningApi = {
   async validateStrategy(yaml: string): Promise<ScreeningStrategyValidation> {
     const response = await apiClient.post<Record<string, unknown>>('/api/v1/screening/strategies/validate', { yaml }, { timeout: SCREENING_REQUEST_TIMEOUT_MS });
     return toCamelCase<ScreeningStrategyValidation>(response.data);
+  },
+
+  async getCustomStrategy(name: string): Promise<ScreeningCustomStrategy> {
+    const response = await apiClient.get<Record<string, unknown>>(`/api/v1/screening/strategies/custom/${encodeURIComponent(name)}`, { timeout: SCREENING_REQUEST_TIMEOUT_MS });
+    return toCamelCase<ScreeningCustomStrategy>(response.data);
+  },
+
+  async createStrategy(yaml: string): Promise<ScreeningCustomStrategy> {
+    const response = await apiClient.post<Record<string, unknown>>('/api/v1/screening/strategies/custom', { yaml }, { timeout: SCREENING_REQUEST_TIMEOUT_MS });
+    return toCamelCase<ScreeningCustomStrategy>(response.data);
+  },
+
+  async updateStrategy(name: string, yaml: string): Promise<ScreeningCustomStrategy> {
+    const response = await apiClient.put<Record<string, unknown>>(`/api/v1/screening/strategies/custom/${encodeURIComponent(name)}`, { yaml }, { timeout: SCREENING_REQUEST_TIMEOUT_MS });
+    return toCamelCase<ScreeningCustomStrategy>(response.data);
+  },
+
+  async deleteStrategy(name: string): Promise<void> {
+    await apiClient.delete(`/api/v1/screening/strategies/custom/${encodeURIComponent(name)}`, { timeout: SCREENING_REQUEST_TIMEOUT_MS });
   },
 
   async getHotspots(payload: { provider?: string; top?: number; refresh?: boolean; includeDetails?: boolean } = {}): Promise<ScreeningHotspotsResponse> {

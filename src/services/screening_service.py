@@ -122,6 +122,22 @@ def _resolve_screening_data_dir() -> Path:
     return DSA_SCREENING_DATA_DIR
 
 
+def _resolve_custom_strategies_dir(config: Config) -> Path:
+    """Keep custom strategy lookup aligned with the DSA data directory.
+
+    Screening runtime sets ``SCREENING_DATA_DIR`` to ``data/screening`` for its
+    caches. Without an explicit custom dir, the bundled config would then look
+    for strategies under ``data/screening/custom_strategies`` while the strategy
+    store/API uses ``<DSA data>/custom_strategies``. That made strategies created
+    through the API invisible to screening tasks with a confusing
+    "Strategy ... not found" error.
+    """
+    configured = _env_text(os.getenv("CUSTOM_STRATEGIES_DIR"))
+    if configured:
+        return Path(configured)
+    return Path(config.database_path).expanduser().parent / "custom_strategies"
+
+
 def _screening_hotspot_cache_path() -> Path:
     if _env_text(os.getenv("SCREENING_DATA_DIR")):
         return _resolve_screening_data_dir() / "hotspots.json"
@@ -878,6 +894,8 @@ class ScreeningStrategyResponse(BaseModel):
     market_scope: List[str] = Field(default_factory=list)
     market: str = ""
     analysis_skills: List[str] = Field(default_factory=list)
+    source: str = "builtin"
+    yaml: str = ""
 
 
 class ScreeningService:
@@ -1670,6 +1688,8 @@ def _normalize_strategy(raw: Any) -> Dict[str, Any]:
         analysis_skills=_list_text_values(
             item.get("analysis_skills") or item.get("analysisSkills")
         ),
+        source=str(item.get("source") or "builtin"),
+        yaml=str(item.get("yaml") or ""),
     )
 
 
@@ -2000,6 +2020,7 @@ def _build_screening_runtime_env(config: Config, *, max_results: Optional[int] =
     put_default("SNAPSHOT_SOURCE_PRIORITY", _resolve_screening_snapshot_source_priority(config))
     screening_data_dir = _resolve_screening_data_dir()
     put_default("SCREENING_DATA_DIR", str(screening_data_dir))
+    put_default("CUSTOM_STRATEGIES_DIR", str(_resolve_custom_strategies_dir(config)))
     put_default("SCREENING_FALLBACK_SNAPSHOT_PATH", str(screening_data_dir / "snapshot.last_good.json"))
     put_default("SCREENING_DAILY_HISTORY_CACHE_DIR", str(screening_data_dir / "daily_history"))
     put_default("SCREENING_INDUSTRY_PROVIDER_CACHE_DIR", str(screening_data_dir / "industry_provider_cache"))

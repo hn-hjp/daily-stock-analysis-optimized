@@ -257,6 +257,34 @@ def _stop_realtime_monitor(app: FastAPI) -> None:
             delattr(app.state, "realtime_monitor")
 
 
+def _start_paper_engine(app: FastAPI) -> None:
+    """模拟盘引擎：盘中撮合 / 自动跟单 / 盘后结算（无账户时自动跳过）。"""
+    try:
+        from src.paper.engine import get_engine
+
+        status = get_engine().start()
+        app.state.paper_engine = get_engine()
+        logger.info(
+            "[paper engine] started=%s accounts=%s session=%s",
+            status.get("running"), status.get("accounts"), status.get("session_active"),
+        )
+    except Exception as exc:  # noqa: BLE001 - 引擎失败不得阻断应用启动
+        logger.warning("[paper engine] start failed: %s", exc)
+
+
+def _stop_paper_engine(app: FastAPI) -> None:
+    engine = getattr(app.state, "paper_engine", None)
+    if engine is None:
+        return
+    try:
+        engine.stop()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[paper engine] stop failed: %s", exc)
+    finally:
+        if hasattr(app.state, "paper_engine"):
+            delattr(app.state, "paper_engine")
+
+
 def _load_runtime_scheduler_args() -> dict:
     raw_value = os.getenv(RUNTIME_SCHEDULER_ARGS_ENV)
     if not raw_value:
@@ -334,9 +362,11 @@ async def app_lifespan(app: FastAPI):
     warmup_akshare_cache()
     # 同花顺（扶摇）行情实时监控：有 Key 时随应用启动（仅交易时段内轮询）。
     _start_realtime_monitor(app)
+    _start_paper_engine(app)
     try:
         yield
     finally:
+        _stop_paper_engine(app)
         _stop_realtime_monitor(app)
         refresh_task = getattr(app.state, "stock_index_refresh_task", None)
         if refresh_task is not None and not refresh_task.done():

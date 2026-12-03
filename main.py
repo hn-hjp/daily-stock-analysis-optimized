@@ -83,6 +83,7 @@ if _packaged_import_probe:
 import argparse
 import logging
 import sys
+import threading
 import time
 import uuid
 from datetime import date, datetime, timezone, timedelta
@@ -1000,6 +1001,22 @@ def run_full_analysis(
 
         using_config_stock_list = stock_codes is None and portfolio_stock_codes is None
         effective_codes = stock_codes if stock_codes is not None else config.stock_list
+        # Watchlist is "stocks to observe"; holdings are "stocks actually owned".
+        # Daily runs analyze the union so a held stock stays covered even when the
+        # user deliberately keeps it out of the watchlist. Fail-open: on a
+        # portfolio read error the plain watchlist is used.
+        if using_config_stock_list:
+            try:
+                from src.services.portfolio_holdings_service import merge_with_holdings
+
+                merged = merge_with_holdings(effective_codes)
+                if merged != list(effective_codes):
+                    added = [code for code in merged if code not in effective_codes]
+                    if added:
+                        logger.info("Including held symbols in analysis pool: %s", ", ".join(added))
+                effective_codes = merged
+            except Exception as exc:  # noqa: BLE001 - fail-open
+                logger.warning("Unable to merge portfolio holdings into analysis pool: %s", exc)
         # Fail fast on an empty persisted watchlist before trading-day filtering.
         # Otherwise should_skip=True would mask the configuration error as success.
         if (
@@ -2310,6 +2327,46 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
 
 
+def _exit_cli_with_fallback(exit_code: int, grace_seconds: float = 2.0) -> None:
+    """Exit the one-shot CLI even if a non-daemon worker is stuck.
+
+    Python's normal shutdown joins all non-daemon threads. A nested worker that
+    is blocked in native code (or waiting on a lock that will never be released)
+    can therefore keep the CLI process alive after analysis has already
+    returned. Give workers a short grace period, then force the process down.
+    """
+    current = threading.current_thread()
+    deadline = time.monotonic() + max(0.0, grace_seconds)
+    lingering = [
+        thread
+        for thread in threading.enumerate()
+        if thread is not current and thread.is_alive() and not thread.daemon
+    ]
+    while lingering and time.monotonic() < deadline:
+        time.sleep(0.1)
+        lingering = [
+            thread
+            for thread in threading.enumerate()
+            if thread is not current and thread.is_alive() and not thread.daemon
+        ]
+
+    if lingering:
+        names = ", ".join(thread.name for thread in lingering[:5])
+        logger.warning(
+            "Forcing CLI process exit; %d non-daemon worker(s) still alive: %s",
+            len(lingering),
+            names,
+        )
+        try:
+            logging.shutdown()
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(exit_code)
+
+    sys.exit(exit_code)
+
+
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-    sys.exit(main())
+    _exit_cli_with_fallback(main())

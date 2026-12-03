@@ -38,6 +38,7 @@ def auto_approve_enabled() -> bool:
 ACTION_TOOLS: frozenset[str] = frozenset({
     "dsa_api",
     "run_backtest",
+    "manage_screening_strategy",
 })
 
 ACTION_META: dict[str, dict[str, str]] = {
@@ -48,6 +49,10 @@ ACTION_META: dict[str, dict[str, str]] = {
     "run_backtest": {
         "label": "运行策略回测",
         "risk": "将启动回测计算, 可能需要数秒到数十秒",
+    },
+    "manage_screening_strategy": {
+        "label": "保存/修改/删除选股策略",
+        "risk": "将在本地策略目录写入或删除自定义选股策略 YAML; 内置策略受保护不会被改动",
     },
 }
 
@@ -63,6 +68,9 @@ def is_action_call(name: str, args: dict[str, Any] | None) -> bool:
     if name == "dsa_api":
         method = str((args or {}).get("method") or "GET").upper()
         return method != "GET"
+    if name == "manage_screening_strategy":
+        action = str((args or {}).get("action") or "list").strip().lower()
+        return action in {"create", "update", "delete"}
     return name in ACTION_TOOLS
 
 

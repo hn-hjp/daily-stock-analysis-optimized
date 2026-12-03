@@ -29,6 +29,8 @@ from api.v1.schemas.portfolio import (
     PortfolioImportCommitResponse,
     PortfolioImportParseResponse,
     PortfolioImportTradeItem,
+    PortfolioHoldingItem,
+    PortfolioHoldingsResponse,
     PortfolioPositionAnalysisRequest,
     PortfolioPositionSnapshotCommitResponse,
     PortfolioPositionSnapshotItem,
@@ -442,6 +444,29 @@ def get_snapshot(
         raise _bad_request(exc)
     except Exception as exc:
         raise _internal_error("Get snapshot failed", exc)
+
+
+@router.get(
+    "/holdings",
+    response_model=PortfolioHoldingsResponse,
+    responses={400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
+    summary="List distinct held symbols across accounts (watchlist-separation view)",
+)
+def list_holdings(as_of: Optional[date] = Query(None, description="Snapshot date, default today")) -> PortfolioHoldingsResponse:
+    from src.services.portfolio_holdings_service import collect_holdings
+
+    try:
+        data = collect_holdings(as_of=as_of)
+        return PortfolioHoldingsResponse(
+            as_of=data["as_of"],
+            account_count=data["account_count"],
+            item_count=data["item_count"],
+            items=[PortfolioHoldingItem(**item) for item in data["items"]],
+        )
+    except ValueError as exc:
+        raise _bad_request(exc)
+    except Exception as exc:
+        raise _internal_error("List portfolio holdings failed", exc)
 
 
 @router.post(

@@ -9,6 +9,7 @@
 import base64
 import hashlib
 import hmac
+import importlib.util as importlib_util
 import json
 import logging
 import os
@@ -40,38 +41,116 @@ logger = logging.getLogger(__name__)
 # lark-oapi SDK availability
 # ---------------------------------------------------------------------------
 
-FEISHU_SDK_AVAILABLE = False
-_lark: Any = None  # type: ignore[assignment]
+# ``lark-oapi`` pulls in every Feishu API model and takes tens of seconds to
+# import on Windows. It is only needed when a Feishu App Bot message is
+# actually sent, so the import is deferred until first use. Otherwise every
+# CLI/analysis process pays the cost at startup and can exceed caller timeouts.
+_loaded_lark: Any = None
+_loaded_message_request: Any = None
+_loaded_message_request_body: Any = None
+_loaded_file_request: Any = None
+_loaded_file_request_body: Any = None
 FEISHU_DOMAIN = "feishu"
 LARK_DOMAIN = "lark"
-try:
-    import lark_oapi as _lark
-    from lark_oapi.api.im.v1 import (
-        CreateMessageRequest,
-        CreateMessageRequestBody,
-    )
-    from lark_oapi.core.const import FEISHU_DOMAIN as _SDK_FEISHU_DOMAIN
-    from lark_oapi.core.const import LARK_DOMAIN as _SDK_LARK_DOMAIN
+FEISHU_SDK_AVAILABLE = importlib_util.find_spec("lark_oapi") is not None
+FEISHU_FILE_SDK_AVAILABLE = FEISHU_SDK_AVAILABLE
+_lark_sdk_loaded = False
 
-    FEISHU_DOMAIN = _SDK_FEISHU_DOMAIN
-    LARK_DOMAIN = _SDK_LARK_DOMAIN
+
+def _ensure_lark_sdk() -> bool:
+    """Import ``lark-oapi`` on first use and publish the needed classes.
+
+    Returns ``True`` when the core messaging SDK is usable. File-upload support
+    is reported separately through ``FEISHU_FILE_SDK_AVAILABLE`` so that an
+    older SDK can still send text messages.
+    """
+    global _loaded_lark, _loaded_message_request, _loaded_message_request_body
+    global _loaded_file_request, _loaded_file_request_body
+    global FEISHU_SDK_AVAILABLE, FEISHU_FILE_SDK_AVAILABLE, FEISHU_DOMAIN, LARK_DOMAIN
+    global _lark_sdk_loaded
+
+    if _lark_sdk_loaded:
+        return FEISHU_SDK_AVAILABLE
+    if not FEISHU_SDK_AVAILABLE:
+        _lark_sdk_loaded = True
+        return False
+
+    try:
+        import lark_oapi as lark_sdk
+        from lark_oapi.api.im.v1 import (
+            CreateMessageRequest as MessageRequest,
+            CreateMessageRequestBody as MessageRequestBody,
+        )
+        from lark_oapi.core.const import FEISHU_DOMAIN as SDK_FEISHU_DOMAIN
+        from lark_oapi.core.const import LARK_DOMAIN as SDK_LARK_DOMAIN
+    except ImportError:
+        FEISHU_SDK_AVAILABLE = False
+        FEISHU_FILE_SDK_AVAILABLE = False
+        _lark_sdk_loaded = True
+        return False
+
+    _loaded_lark = lark_sdk
+    _loaded_message_request = MessageRequest
+    _loaded_message_request_body = MessageRequestBody
+    FEISHU_DOMAIN = SDK_FEISHU_DOMAIN
+    LARK_DOMAIN = SDK_LARK_DOMAIN
     FEISHU_SDK_AVAILABLE = True
-except ImportError:
-    pass
 
-# File-upload SDK classes (isolated from the core messaging SDK availability
-# so that an older lark-oapi without file support doesn't break App Bot text).
-FEISHU_FILE_SDK_AVAILABLE = False
-_CreateFileRequest: Any = None
-_CreateFileRequestBody: Any = None
-try:
-    from lark_oapi.api.im.v1 import (
-        CreateFileRequest as _CreateFileRequest,
-        CreateFileRequestBody as _CreateFileRequestBody,
-    )
-    FEISHU_FILE_SDK_AVAILABLE = True
-except ImportError:
-    pass
+    try:
+        from lark_oapi.api.im.v1 import (
+            CreateFileRequest as FileRequest,
+            CreateFileRequestBody as FileRequestBody,
+        )
+    except ImportError:
+        FEISHU_FILE_SDK_AVAILABLE = False
+    else:
+        _loaded_file_request = FileRequest
+        _loaded_file_request_body = FileRequestBody
+        FEISHU_FILE_SDK_AVAILABLE = True
+
+    _lark_sdk_loaded = True
+    return True
+
+
+class _LazySdkAttribute:
+    """Transparent stand-in that imports the SDK on first attribute access.
+
+    Keeps module-level names patchable in tests without paying the import cost
+    at module load time.
+    """
+
+    __slots__ = ("_target_name", "_overrides")
+
+    def __init__(self, target_name: str) -> None:
+        object.__setattr__(self, "_target_name", target_name)
+        object.__setattr__(self, "_overrides", {})
+
+    def __getattr__(self, name: str) -> Any:
+        overrides = object.__getattribute__(self, "_overrides")
+        if name in overrides:
+            return overrides[name]
+        if not _ensure_lark_sdk():
+            raise AttributeError(f"lark-oapi is not available ({name})")
+        target = globals().get(self._target_name)
+        if target is None or target is self:
+            raise AttributeError(f"lark-oapi attribute is unavailable ({name})")
+        return getattr(target, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in self.__slots__:
+            object.__setattr__(self, name, value)
+            return
+        self._overrides[name] = value
+
+    def __repr__(self) -> str:
+        return f"<lazy lark_oapi {self._target_name}>"
+
+
+_lark = _LazySdkAttribute("_loaded_lark")
+CreateMessageRequest = _LazySdkAttribute("_loaded_message_request")
+CreateMessageRequestBody = _LazySdkAttribute("_loaded_message_request_body")
+_CreateFileRequest = _LazySdkAttribute("_loaded_file_request")
+_CreateFileRequestBody = _LazySdkAttribute("_loaded_file_request_body")
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -335,6 +414,8 @@ class FeishuSender:
         with self._app_client_lock:
             if self._app_client is not _NO_CLIENT:
                 return self._app_client
+            if FEISHU_SDK_AVAILABLE and not _lark_sdk_loaded:
+                _ensure_lark_sdk()
             if not FEISHU_SDK_AVAILABLE:
                 logger.warning(
                     "Feishu App Bot requires lark-oapi; install with: pip install -r requirements.txt"
@@ -604,6 +685,8 @@ class FeishuSender:
 
     def _send_file_via_app_bot(self, path: Path, *, display_name: Optional[str] = None) -> bool:
         """Upload *path* to Feishu via App Bot SDK and send as file message."""
+        if FEISHU_FILE_SDK_AVAILABLE and not _lark_sdk_loaded:
+            _ensure_lark_sdk()
         if not FEISHU_FILE_SDK_AVAILABLE:
             logger.warning("lark-oapi SDK does not support file upload; upgrade lark-oapi")
             return False

@@ -7,6 +7,7 @@ import type { HomeWatchlistRow, HomeWorkspaceTab } from '../HomeStockWorkspace';
 
 function renderWorkspace({
   watchlistRows,
+  holdingsRows = [],
   selectedRecordId,
   selectedStockCode,
   selectedAssetType,
@@ -14,6 +15,7 @@ function renderWorkspace({
   language = 'zh',
 }: {
   watchlistRows: HomeWatchlistRow[];
+  holdingsRows?: HomeWatchlistRow[];
   selectedRecordId?: number;
   selectedStockCode?: string;
   selectedAssetType?: 'stock' | 'index' | null;
@@ -37,6 +39,11 @@ function renderWorkspace({
         onRemoveFromWatchlist={onRemoveFromWatchlist}
         onRefreshWatchlist={vi.fn().mockResolvedValue(undefined)}
         onAnalyzeWatchlist={vi.fn().mockResolvedValue(undefined)}
+        holdingsRows={holdingsRows}
+        holdingsLoading={false}
+        holdingsLoadError={false}
+        onAnalyzeHoldings={vi.fn().mockResolvedValue(undefined)}
+        onRefreshHoldings={vi.fn()}
         isBatchAnalyzing={false}
         batchStatus={null}
         todayItems={[]}
@@ -597,5 +604,56 @@ describe('HomeStockWorkspace', () => {
     // swallowed by the stock row (which HAS a detail).
     expect(await screen.findByRole('alert')).toHaveTextContent('暂无分析详情，可先分析。');
     expect(onHistoryItemClick).not.toHaveBeenCalled();
+  });
+
+  it('renders the holdings tab with position details and no watchlist remove action', () => {
+    renderWorkspace({
+      activeTab: 'holdings',
+      watchlistRows: [],
+      holdingsRows: [{
+        code: '600519',
+        held: true,
+        analyzedToday: false,
+        holding: {
+          quantity: 150,
+          avgCost: 1533.33,
+          marketValueBase: 270000,
+          unrealizedPnlBase: 40000,
+          accountCount: 2,
+        },
+      }],
+    });
+
+    expect(screen.getByText('持仓股')).toBeInTheDocument();
+    const row = screen.getByTestId('watchlist-row-600519');
+    expect(within(row).getByText('已持仓')).toBeInTheDocument();
+    expect(within(row).getByText('持仓 150')).toBeInTheDocument();
+    expect(within(row).getByText('成本 1533.33')).toBeInTheDocument();
+    // Holdings are read-only here: they are removed by selling in Portfolio,
+    // not by deleting a watchlist entry.
+    expect(within(row).queryByLabelText('从自选股移除 600519')).not.toBeInTheDocument();
+  });
+
+  it('marks watchlist rows that are also held', () => {
+    renderWorkspace({
+      watchlistRows: [{
+        code: '600519',
+        held: true,
+        analyzedToday: true,
+      }],
+    });
+
+    expect(within(screen.getByTestId('watchlist-row-600519')).getByText('已持仓')).toBeInTheDocument();
+  });
+
+  it('shows the holdings empty state when the portfolio has no open positions', () => {
+    renderWorkspace({
+      activeTab: 'holdings',
+      watchlistRows: [],
+      holdingsRows: [],
+    });
+
+    expect(screen.getByText('暂无持仓股')).toBeInTheDocument();
+    expect(screen.getByText('在「组合管理」中录入成交或导入持仓后，这里会自动出现。')).toBeInTheDocument();
   });
 });

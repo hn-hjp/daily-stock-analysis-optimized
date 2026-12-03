@@ -87,7 +87,6 @@ export function FloatingButton() {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      title="AI 助手 (Ctrl/⌘ + K)"
       aria-label="打开 AI 助手"
     >
       <Sparkles size={23} />

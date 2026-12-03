@@ -13,6 +13,7 @@ import type {
   PortfolioDeleteResponse,
   PortfolioEventCreatedResponse,
   PortfolioFxRefreshResponse,
+  PortfolioHoldingsResponse,
   PortfolioImportBrokerListResponse,
   PortfolioImportCommitResponse,
   PortfolioImportParseResponse,
@@ -136,6 +137,13 @@ export const portfolioApi = {
       params: buildSnapshotParams(query),
     });
     return toCamelCase<PortfolioSnapshotResponse>(response.data);
+  },
+
+  async getHoldings(asOf?: string): Promise<PortfolioHoldingsResponse> {
+    const response = await apiClient.get<Record<string, unknown>>('/api/v1/portfolio/holdings', {
+      params: asOf ? { as_of: asOf } : {},
+    });
+    return toCamelCase<PortfolioHoldingsResponse>(response.data);
   },
 
   async analyzePosition(symbol: string, payload: PortfolioPositionAnalysisRequest = {}): Promise<TaskAccepted> {

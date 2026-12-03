@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -35,7 +36,7 @@ def test_structured_provider_reads_akshare_rows(monkeypatch) -> None:
             "关键词": ["600519"],
             "新闻标题": ["贵州茅台发布分红公告"],
             "新闻内容": ["贵州茅台 600519 公告"],
-            "发布时间": ["2026-11-28 10:00:00"],
+            "发布时间": [(datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")],
             "文章来源": ["人民财讯"],
             "新闻链接": ["http://finance.eastmoney.com/a/1.html"],
         }

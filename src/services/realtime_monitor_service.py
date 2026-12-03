@@ -192,10 +192,12 @@ class RealtimeMonitorService:
         wanted = {str(code).strip() for code in codes or [] if str(code or "").strip()}
         with self._lock:
             items = {code: q for code, q in self._quotes.items() if code in wanted}
-        if items:
-            return items
-        # 监控尚未覆盖时按清单精确取一次（不改变监控状态）
-        return self._get_fetcher().get_realtime_quotes(list(wanted))
+        # 快照只覆盖部分代码时，补齐其余代码，避免批量接口静默缺项
+        missing = wanted - set(items)
+        if missing:
+            fetched = self._get_fetcher().get_realtime_quotes(list(missing)) or {}
+            items.update({code: quote for code, quote in fetched.items() if code in missing})
+        return items
 
     def movers(self, limit: int = 20) -> Dict[str, List[Dict[str, Any]]]:
         with self._lock:

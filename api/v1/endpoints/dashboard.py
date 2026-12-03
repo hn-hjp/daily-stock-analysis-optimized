@@ -108,11 +108,27 @@ def get_monitor_quotes(codes: str = Query(..., description="逗号分隔的 6 �
         quotes = monitor.get_monitor().quotes_for(code_list)
     except Exception as exc:  # noqa: BLE001
         raise api_error(503, "quote_unavailable", f"取实时报价失败: {exc}") from exc
-    return {
-        "as_of": dashboard_now_iso(),
-        "source": "同花顺扶摇",
-        "quotes": {
-            code: {
+
+    # 扶摇快照不覆盖 ETF 等品种时，用统一行情兜底，避免批量接口静默缺项
+    missing = [code for code in code_list if code not in quotes]
+    fallback: dict[str, dict] = {}
+    if missing:
+        try:
+            from src.services.stock_service import StockService
+
+            service = StockService()
+            for code in missing:
+                data = service.get_realtime_quote(code)
+                if data:
+                    fallback[code] = data
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[dashboard] 批量报价兜底失败: %s", exc)
+
+    payload: dict[str, dict] = {}
+    for code in code_list:
+        quote = quotes.get(code)
+        if quote is not None:
+            payload[code] = {
                 "code": quote.code,
                 "name": quote.name,
                 "price": quote.price,
@@ -126,8 +142,28 @@ def get_monitor_quotes(codes: str = Query(..., description="逗号分隔的 6 �
                 "amount": quote.amount,
                 "provider_timestamp": quote.provider_timestamp,
             }
-            for code, quote in quotes.items()
-        },
+            continue
+        data = fallback.get(code)
+        if data is not None:
+            payload[code] = {
+                "code": data.get("stock_code", code),
+                "name": data.get("stock_name"),
+                "price": data.get("current_price"),
+                "change_pct": data.get("change_percent"),
+                "change_amount": data.get("change"),
+                "open": data.get("open"),
+                "high": data.get("high"),
+                "low": data.get("low"),
+                "pre_close": data.get("prev_close"),
+                "volume": data.get("volume"),
+                "amount": data.get("amount"),
+                "provider_timestamp": data.get("update_time"),
+            }
+
+    return {
+        "as_of": dashboard_now_iso(),
+        "source": "同花顺扶摇",
+        "quotes": payload,
     }
 
 

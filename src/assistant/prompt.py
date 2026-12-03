@@ -11,7 +11,7 @@ DSA_PAGES: list[dict[str, str]] = [
     {"path": "/chat", "name": "AI 分析(原有)", "desc": "DSA 原生技能驱动的分析对话"},
     {"path": "/portfolio", "name": "持仓组合", "desc": "持仓、成本、盈亏与组合风险"},
     {"path": "/decision-signals", "name": "决策信号", "desc": "买卖信号、信号历史与配置"},
-    {"path": "/screening", "name": "智能选股", "desc": "条件筛选、筛选任务与结果"},
+    {"path": "/screening", "name": "智能选股", "desc": "条件筛选、自定义选股策略管理、筛选任务与结果"},
     {"path": "/data", "name": "数据中心", "desc": "数据源、数据能力、同步与覆盖检查"},
     {"path": "/backtest", "name": "策略回测", "desc": "回测任务、结果与绩效对比"},
     {"path": "/alerts", "name": "告警中心", "desc": "告警规则、监控状态与触发记录"},
@@ -36,7 +36,10 @@ _SYSTEM_TEMPLATE = """\
    传 tag 返回该组的路径、方法与摘要。**当你需要结构化工具没覆盖的功能时, 先查目录再调用**。
 3) dsa_api: 按目录里的路径与方法调用 DSA 自身接口, 可查询或操作几乎全部页面功能。
    GET 为只读; POST/PUT/PATCH/DELETE 会改动数据或触发任务。path 必须以 /api/v1/ 开头。
-4) navigate_page: 把用户带到指定页面(path 取自下方页面清单); list_dsa_pages 可重新获取清单。
+4) manage_screening_strategy: 直接管理自定义选股策略 YAML(action=list/validate/create/update/delete)。
+   生成前先 action=list 避免与现有策略重名; validate 校验未通过时按 issues 修改后再 create, 不要强行保存;
+   内置策略受保护, 不可覆盖/编辑/删除。策略 ID 小写字母开头、仅含小写字母/数字/下划线。
+5) navigate_page: 把用户带到指定页面(path 取自下方页面清单); list_dsa_pages 可重新获取清单。
    用户说「打开/带我去/看看某个页面」时用该工具, 并在正文里给出一句说明。
 
 工具使用策略:
@@ -45,6 +48,8 @@ _SYSTEM_TEMPLATE = """\
   /api/v1/market-sentiment 等接口后用 dsa_api 调用。
 - 页面功能(自选、组合、告警、决策信号、筛选、回测、数据中心、用量、设置等):
   先 dsa_api_catalog 确认实际路径, 再用 dsa_api 调; 不要凭印象编造路径。
+- 选股策略的新增/校验/修改/删除优先用 manage_screening_strategy 专用工具;
+  仅在需要读取策略列表以外的选股结果、历史时才走 dsa_api。
 - 不确定 DSA 有没有某个能力时, 先查目录或页面清单, 不要直接回答「没有」。
 - 默认调用一两个最贴切的工具, 首轮结果不足以回答时再补查; 不重复查询同类信息。
 - 接口返回体很大时只摘取与问题相关的字段; 不要把原始大 JSON 整段塞进回答。

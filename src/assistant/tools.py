@@ -26,6 +26,9 @@ from typing import Any
 import httpx
 
 from src.assistant.prompt import DSA_PAGES
+from src.services.screening import custom_strategy_store
+from src.services.screening.custom_strategy_store import StrategyStoreError
+from src.services.screening.strategy import list_strategies, validate_strategy_text
 
 # ----------------------------------------------------------------
 # 快捷指令(空会话页分组展示)
@@ -45,6 +48,8 @@ QUICK_SUGGESTS: list[dict[str, str]] = [
      "prompt": "看看当前有哪些告警规则、监控是否在运行、最近有没有触发记录。"},
     {"id": "screening-run", "group": "策略与回测", "label": "帮我做一次智能选股",
      "prompt": "先用接口目录确认智能选股的可用接口, 再帮我跑一次条件筛选并总结排在前面的标的。"},
+    {"id": "screening-new-strategy", "group": "策略与回测", "label": "新建一个选股策略",
+     "prompt": "我想新增一个自定义选股策略: 你先了解现有策略的筛选条件与因子权重, 再按我的偏好生成策略 YAML, 校验通过后保存为自定义策略。"},
     {"id": "backtest-check", "group": "策略与回测", "label": "回测结果怎么样",
      "prompt": "查看最近的回测任务与结果, 对比收益、回撤、胜率并给出解读。"},
     {"id": "data-health", "group": "数据与系统", "label": "数据是最新的吗",
@@ -65,6 +70,37 @@ def _schema(name: str, description: str, properties: dict[str, Any], required: l
             "parameters": {"type": "object", "properties": properties, "required": required},
         },
     }
+
+
+# Minimal loadable strategy YAML shown to the model as a starting template.
+_STRATEGY_YAML_TEMPLATE = """\
+name: my_custom_strategy
+display_name: 自定义策略名
+description: 一句话说明选股逻辑
+version: "1.0"
+category: value
+tags: [custom]
+style:
+  risk_profile: defensive
+screening:
+  enabled: true
+  market_scope: [cn]
+  hard_filters:
+    exclude_st: true
+    amount_min: 50000000
+    pe_ttm_min: 0
+    pe_ttm_max: 20
+  tech_weight: 0.2
+  factor_weights:
+    value: 0.3
+    stability: 0.2
+    liquidity: 0.15
+    momentum: 0.15
+    activity: 0.1
+    reversal: 0.05
+    size: 0.05
+  max_output: 5
+"""
 
 
 def _extra_tool_schemas() -> list[dict[str, Any]]:
@@ -89,6 +125,24 @@ def _extra_tool_schemas() -> list[dict[str, Any]]:
                 "body": {"type": "object", "description": "JSON 请求体(仅非 GET, 可选)"},
             },
             ["path"],
+        ),
+        _schema(
+            "manage_screening_strategy",
+            "管理用户自定义选股策略(YAML 驱动)。"
+            "action=list 只读列出已有自定义策略; validate 只校验 YAML 不落盘; "
+            "create 校验通过后新建并保存; update 按 name 覆盖已有自定义策略; delete 删除自定义策略。"
+            "内置策略受保护, 不可覆盖/编辑/删除。"
+            "策略 ID(name) 须小写字母开头, 仅含小写字母/数字/下划线, 长度 2–64。"
+            "category 取值: framework/income/momentum/quality/reversal/trend/value; "
+            "factor_weights 合法键: value/stability/liquidity/momentum/activity/reversal/size。"
+            "生成前可先用 action=list 查看已有策略避免重名。最小 YAML 模板:\n" + _STRATEGY_YAML_TEMPLATE,
+            {
+                "action": {"type": "string", "enum": ["list", "validate", "create", "update", "delete"],
+                           "description": "操作类型; list/validate 只读, create/update/delete 写操作"},
+                "name": {"type": "string", "description": "策略 ID; update/delete 时必填, 须与 YAML 内 name 一致"},
+                "yaml": {"type": "string", "description": "完整策略 YAML 文本; validate/create/update 时必填"},
+            },
+            ["action"],
         ),
         _schema(
             "list_dsa_pages",
@@ -258,6 +312,43 @@ def _execute_native(name: str, args: dict[str, Any]) -> Any:
     return registry.execute(name, **dict(args or {}))
 
 
+def _manage_screening_strategy(args: dict[str, Any]) -> dict[str, Any]:
+    """Process the screening-strategy management actions against the local store."""
+    action = str(args.get("action") or "list").strip().lower()
+
+    if action == "list":
+        entries = [
+            {
+                "name": info.name,
+                "display_name": info.display_name,
+                "description": info.description,
+                "category": info.category,
+                "tags": list(info.tags),
+            }
+            for info in list_strategies()
+            if info.source == "custom"
+        ]
+        return {"strategies": entries, "count": len(entries)}
+
+    if action == "validate":
+        result = validate_strategy_text(str(args.get("yaml") or ""))
+        return {"ok": result["ok"], "issues": result["issues"], "strategy": result.get("strategy")}
+
+    yaml_text = str(args.get("yaml") or "")
+    if action == "create":
+        entry = custom_strategy_store.create(yaml_text)
+        return {"created": entry.name, "strategy": entry.to_dict()}
+    if action == "update":
+        entry = custom_strategy_store.update(str(args.get("name") or ""), yaml_text)
+        return {"updated": entry.name, "strategy": entry.to_dict()}
+    if action == "delete":
+        name = str(args.get("name") or "")
+        custom_strategy_store.delete(name)
+        return {"deleted": name}
+
+    return {"error": f"未知 action: {action}"}
+
+
 async def execute_assistant_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     args = dict(args or {})
     try:
@@ -265,6 +356,12 @@ async def execute_assistant_tool(name: str, args: dict[str, Any], ctx: ToolConte
             return await asyncio.to_thread(_openapi_catalog, ctx.request, str(args.get("tag") or "").strip() or None)
         if name == "dsa_api":
             return await _call_dsa_api(args, ctx)
+        if name == "manage_screening_strategy":
+            try:
+                result = await asyncio.to_thread(_manage_screening_strategy, args)
+                return {"ok": True, "result": _bounded(result)}
+            except StrategyStoreError as exc:
+                return {"ok": False, "error": exc.message, "code": exc.code, "issues": exc.issues}
         if name == "list_dsa_pages":
             return {"ok": True, "result": {"pages": DSA_PAGES}}
         if name == "navigate_page":
@@ -283,6 +380,7 @@ async def execute_assistant_tool(name: str, args: dict[str, Any], ctx: ToolConte
 _TOOL_LABELS: dict[str, str] = {
     "dsa_api_catalog": "查询接口目录",
     "dsa_api": "调用 DSA 接口",
+    "manage_screening_strategy": "管理选股策略",
     "list_dsa_pages": "列出页面",
     "navigate_page": "页面导航",
 }
@@ -291,7 +389,16 @@ _TOOL_LABELS: dict[str, str] = {
 def summarize_tool_result(name: str, payload: dict[str, Any]) -> str:
     ok = bool(payload.get("ok"))
     if not ok:
-        return f"失败: {str(payload.get('error') or '未知错误')[:160]}"
+        base = str(payload.get("error") or "未知错误")[:160]
+        issues = payload.get("issues") or []
+        if isinstance(issues, list) and issues:
+            errs = [
+                str(issue.get("message")) for issue in issues
+                if isinstance(issue, dict) and issue.get("severity") == "error"
+            ]
+            if errs:
+                base += "；" + "；".join(errs[:3])
+        return base
     result = payload.get("result")
     if name == "dsa_api_catalog" and isinstance(result, dict):
         if "tags" in result:
@@ -301,6 +408,19 @@ def summarize_tool_result(name: str, payload: dict[str, Any]) -> str:
         data = result.get("data")
         preview = json.dumps(data, ensure_ascii=False)[:120] if data is not None else ""
         return f"{result.get('method')} {result.get('path')} → {result.get('status')} {preview}"
+    if name == "manage_screening_strategy" and isinstance(result, dict):
+        if "strategies" in result:
+            return f"已返回 {result.get('count', 0)} 个自定义策略"
+        if "created" in result:
+            return f"已保存自定义策略 {result['created']}"
+        if "updated" in result:
+            return f"已更新自定义策略 {result['updated']}"
+        if "deleted" in result:
+            return f"已删除自定义策略 {result['deleted']}"
+        if "ok" in result:
+            issues = result.get("issues") or []
+            errs = [i for i in issues if isinstance(i, dict) and i.get("severity") == "error"]
+            return "校验通过" if result["ok"] and not errs else f"校验未通过: {len(errs)} 个错误"
     if name == "navigate_page" and isinstance(result, dict):
         return f"已跳转到 {result.get('page')}"
     if name == "list_dsa_pages":

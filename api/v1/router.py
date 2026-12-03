@@ -26,6 +26,7 @@ from api.v1.endpoints import (
     health,
     history,
     intelligence,
+    paper,
     portfolio,
     stocks,
     system_config,
@@ -142,4 +143,11 @@ router.include_router(
     assistant.router,
     prefix="/assistant",
     tags=["AI Assistant"]
+)
+
+# 模拟盘移植模块(自包含, 删除 src/paper 与本段即可整体卸载)
+router.include_router(
+    paper.router,
+    prefix="/paper",
+    tags=["Paper Trading"]
 )

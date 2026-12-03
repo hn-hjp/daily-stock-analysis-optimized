@@ -375,3 +375,34 @@ export interface PortfolioFxRefreshResponse {
   staleCount: number;
   errorCount: number;
 }
+
+export interface PortfolioHoldingAccountAllocation {
+  accountId?: number | null;
+  accountName?: string | null;
+  quantity: number;
+}
+
+export interface PortfolioHoldingItem {
+  symbol: string;
+  name?: string | null;
+  market?: string | null;
+  currency?: string | null;
+  quantity: number;
+  avgCost: number;
+  totalCost: number;
+  marketValueBase: number;
+  unrealizedPnlBase: number;
+  lastPrice: number;
+  priceSource?: string;
+  priceDate?: string | null;
+  priceStale?: boolean;
+  accountCount: number;
+  accounts: PortfolioHoldingAccountAllocation[];
+}
+
+export interface PortfolioHoldingsResponse {
+  asOf: string;
+  accountCount: number;
+  itemCount: number;
+  items: PortfolioHoldingItem[];
+}

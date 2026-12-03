@@ -26,8 +26,21 @@ import { useUiLanguage } from '../../contexts/UiLanguageContext';
 import type { UiTextKey, UiTextParams } from '../../i18n/uiText';
 import { isWatchlistRowPendingAnalysis } from './watchlistRowState';
 
-export type HomeWorkspaceTab = 'watchlist' | 'today' | 'history';
+export type HomeWorkspaceTab = 'watchlist' | 'today' | 'history' | 'holdings';
 export type WatchlistAnalyzeMode = 'all' | 'pending';
+
+export interface HomeHoldingSummary {
+  quantity: number;
+  avgCost: number;
+  marketValueBase: number;
+  unrealizedPnlBase: number;
+  accountCount: number;
+}
+
+function formatQuantity(value: number): string {
+  if (!Number.isFinite(value)) return '-';
+  return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
+}
 
 export interface HomeWatchlistRow {
   code: string;
@@ -45,6 +58,10 @@ export interface HomeWatchlistRow {
   isTodayStatusLoading?: boolean;
   isTodayStatusUnknown?: boolean;
   activeTask?: TaskInfo;
+  /** True when this symbol is also present in the real portfolio holdings. */
+  held?: boolean;
+  /** Present on rows from the holdings tab; absent on pure watchlist rows. */
+  holding?: HomeHoldingSummary;
 }
 
 interface BatchStatus {
@@ -89,6 +106,11 @@ interface HomeStockWorkspaceProps {
   onAnalyzeWatchlist: (mode: WatchlistAnalyzeMode) => Promise<void>;
   isBatchAnalyzing: boolean;
   batchStatus: BatchStatus | null;
+  holdingsRows: HomeWatchlistRow[];
+  holdingsLoading: boolean;
+  holdingsLoadError: boolean;
+  onAnalyzeHoldings: (mode: WatchlistAnalyzeMode) => Promise<void>;
+  onRefreshHoldings: () => void;
   todayItems: StockBarItem[];
   isLoadingTodayItems: boolean;
   todayLoadError: boolean;
@@ -240,7 +262,7 @@ const WatchlistSignalCell: React.FC<{ signal: WatchlistSignal }> = ({ signal }) 
 
 const WatchlistRowItem: React.FC<{
   row: HomeWatchlistRow;
-  onRemove: (code: string) => Promise<void>;
+  onRemove?: (code: string) => Promise<void>;
   onOpenDetail: (row: HomeWatchlistRow) => void;
   disabled: boolean;
   selected: boolean;
@@ -310,6 +332,15 @@ const WatchlistRowItem: React.FC<{
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-2">
             <span className="font-mono text-[11px] text-secondary-text">{row.code}</span>
+            {row.held ? (
+              <Badge
+                variant="default"
+                size="sm"
+                className="shrink-0 border-success/30 bg-success/10 text-[10px] font-medium text-success shadow-none"
+              >
+                {t('watchlist.heldBadge')}
+              </Badge>
+            ) : null}
             {item?.lastAnalysisTime ? (
               <>
                 <span className="h-1 w-1 rounded-full bg-subtle-hover" />
@@ -317,6 +348,15 @@ const WatchlistRowItem: React.FC<{
               </>
             ) : null}
           </div>
+          {row.holding ? (
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-text">
+              <span>{t('watchlist.holdingQty', { quantity: formatQuantity(row.holding.quantity) })}</span>
+              <span className="h-1 w-1 rounded-full bg-subtle-hover" />
+              <span>{t('watchlist.holdingCost', { cost: row.holding.avgCost.toFixed(2) })}</span>
+              <span className="h-1 w-1 rounded-full bg-subtle-hover" />
+              <span>{t('watchlist.holdingMarketValue', { value: formatQuantity(row.holding.marketValueBase) })}</span>
+            </div>
+          ) : null}
           <div className="flex min-w-0 items-center justify-between gap-2 text-[11px]">
             <span className={`truncate ${canOpenDetail ? 'text-primary' : isLatestDetailLoading ? 'text-muted-text' : 'text-warning'}`}>
               {canOpenDetail
@@ -347,17 +387,19 @@ const WatchlistRowItem: React.FC<{
       </button>
       <div className="flex shrink-0 items-start gap-1.5">
         <ScoreBadge item={item} />
-        <Button
-          type="button"
-          variant="ghost"
-          size="xsm"
-          className="h-7 w-7 px-0"
-          disabled={disabled}
-          aria-label={t('watchlist.removeAria', { code: row.code })}
-          onClick={() => void onRemove(row.code)}
-        >
-          <Trash2 className="h-3.5 w-3.5 text-danger" aria-hidden="true" />
-        </Button>
+        {onRemove ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xsm"
+            className="h-7 w-7 px-0"
+            disabled={disabled}
+            aria-label={t('watchlist.removeAria', { code: row.code })}
+            onClick={() => void onRemove(row.code)}
+          >
+            <Trash2 className="h-3.5 w-3.5 text-danger" aria-hidden="true" />
+          </Button>
+        ) : null}
       </div>
     </div>
   );
@@ -398,6 +440,11 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   onAnalyzeWatchlist,
   isBatchAnalyzing,
   batchStatus,
+  holdingsRows,
+  holdingsLoading,
+  holdingsLoadError,
+  onAnalyzeHoldings,
+  onRefreshHoldings,
   todayItems,
   isLoadingTodayItems,
   todayLoadError,
@@ -421,11 +468,15 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   // to stock ``000016`` and attaches to the wrong row).
   const [workspaceNotice, setWorkspaceNotice] = useState<{ code: string; assetType: AssetAwareAssetType } | null>(null);
   const pendingWatchlistCount = watchlistRows.filter(isWatchlistRowPendingAnalysis).length;
+  const pendingHoldingsCount = holdingsRows.filter(isWatchlistRowPendingAnalysis).length;
+  const holdingsAnalyzedTodayCount = holdingsRows.filter((row) => row.analyzedToday).length;
+  const isHoldingsStatusUnavailable = holdingsRows.some((row) => row.isTodayStatusLoading || row.isTodayStatusUnknown);
   const isTodayStatusUnavailable = watchlistRows.some((row) => row.isTodayStatusLoading || row.isTodayStatusUnknown);
   const topTodayItem = todayItems[0];
   const tabs: Array<{ key: HomeWorkspaceTab; label: string }> = [
     { key: 'history', label: t('watchlist.tabHistory') },
     { key: 'watchlist', label: t('watchlist.tabWatchlist') },
+    { key: 'holdings', label: t('watchlist.tabHoldings') },
     { key: 'today', label: t('watchlist.tabToday') },
   ];
 
@@ -438,7 +489,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
 
   const visibleWorkspaceNotice = useMemo(() => {
     if (!workspaceNotice) return null;
-    const row = watchlistRows.find(
+    const row = [...watchlistRows, ...holdingsRows].find(
       (item) => areAssetAwareCodesEquivalent(item.code, item.assetType, workspaceNotice.code, workspaceNotice.assetType),
     );
     if (!row) return null;
@@ -450,7 +501,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
     }
     if (row.latestItem) return null;
     return { message: t('watchlist.noLatestDetail') };
-  }, [t, watchlistRows, workspaceNotice]);
+  }, [holdingsRows, t, watchlistRows, workspaceNotice]);
 
   const handleAddSubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -475,7 +526,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
   };
 
   const renderTabs = (
-    <div className="grid grid-cols-3 gap-1 rounded-xl border border-subtle bg-base/40 p-1">
+    <div className="grid grid-cols-4 gap-1 rounded-xl border border-subtle bg-base/40 p-1">
       {tabs.map((tab) => {
         const selected = activeTab === tab.key;
         return (
@@ -627,6 +678,83 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
               />
             ) : null}
           </>
+        ) : activeTab === 'holdings' ? (
+          <>
+            <DashboardPanelHeader
+              className="mb-0"
+              title={t('watchlist.holdingsTitle')}
+              titleClassName="text-sm font-medium"
+              leading={<Star className="h-4 w-4 text-success" aria-hidden="true" />}
+              actions={(
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-muted-text">{t('common.itemsCount', { count: holdingsRows.length })}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xsm"
+                    className="h-7 w-7 px-0"
+                    disabled={holdingsLoading}
+                    onClick={() => {
+                      setWorkspaceNotice(null);
+                      onRefreshHoldings();
+                    }}
+                    aria-label={t('watchlist.holdingsRefreshAria')}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+              )}
+            />
+            <div className="flex flex-wrap gap-1.5">
+              <Badge variant="default" className="gap-1 shadow-none text-[11px]">
+                {t('watchlist.holdingsCoverage')} {holdingsAnalyzedTodayCount}/{holdingsRows.length}
+              </Badge>
+              <Badge variant="default" className="gap-1 shadow-none text-[11px]">
+                {t('watchlist.pendingToday')} {pendingHoldingsCount}
+              </Badge>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="home-action-ai"
+                className="h-8 flex-1 whitespace-nowrap px-2 text-xs sm:flex-none"
+                disabled={holdingsLoading || holdingsRows.length === 0 || isBatchAnalyzing}
+                isLoading={isBatchAnalyzing}
+                loadingText={t('watchlist.submitting')}
+                onClick={() => void onAnalyzeHoldings('all')}
+              >
+                <Play className="h-4 w-4" aria-hidden="true" />
+                {t('watchlist.holdingsAnalyzeAll')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="home-action-report"
+                className="h-8 flex-1 whitespace-nowrap px-2 text-xs sm:flex-none"
+                disabled={holdingsLoading || pendingHoldingsCount === 0 || isHoldingsStatusUnavailable || isBatchAnalyzing}
+                onClick={() => void onAnalyzeHoldings('pending')}
+              >
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                {t('watchlist.holdingsAnalyzePending')}
+              </Button>
+            </div>
+            <p className="text-[11px] leading-snug text-muted-text">
+              {t('watchlist.holdingsSourceHint')}
+            </p>
+            {batchStatus ? (
+              <div className={`rounded-xl border px-3 py-2 text-xs ${statusClassName}`}>
+                {batchStatus.message}
+              </div>
+            ) : null}
+            {visibleWorkspaceNotice ? (
+              <InlineAlert
+                variant="warning"
+                message={visibleWorkspaceNotice.message}
+                className="rounded-xl px-3 py-2 text-xs shadow-none"
+              />
+            ) : null}
+          </>
         ) : (
           <>
             <DashboardPanelHeader
@@ -678,6 +806,43 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                   }}
                   onOpenDetail={handleWatchlistRowOpen}
                   disabled={watchlistActioning}
+                  selected={
+                    (typeof selectedRecordId === 'number' && selectedRecordId === row.latestItem?.id)
+                    || (
+                      Boolean(selectedStockCode)
+                      && (
+                        rowHasSelectedIdentity(row, selectedStockCode, selectedAssetType)
+                        || areAssetAwareCodesEquivalent(selectedStockCode ?? '', selectedAssetType, row.latestItem?.stockCode ?? '', row.latestItem?.assetType)
+                      )
+                    )
+                  }
+                />
+              ))}
+            </div>
+          )
+        ) : activeTab === 'holdings' ? (
+          holdingsLoading ? (
+            <DashboardStateBlock loading compact title={t('watchlist.holdingsLoading')} />
+          ) : holdingsLoadError ? (
+            <DashboardStateBlock
+              compact
+              title={t('watchlist.holdingsLoadErrorTitle')}
+              description={t('watchlist.holdingsLoadErrorDescription')}
+            />
+          ) : holdingsRows.length === 0 ? (
+            <DashboardStateBlock
+              compact
+              title={t('watchlist.holdingsEmptyTitle')}
+              description={t('watchlist.holdingsEmptyDescription')}
+            />
+          ) : (
+            <div className="space-y-1.5">
+              {holdingsRows.map((row) => (
+                <WatchlistRowItem
+                  key={row.code}
+                  row={row}
+                  onOpenDetail={handleWatchlistRowOpen}
+                  disabled={false}
                   selected={
                     (typeof selectedRecordId === 'number' && selectedRecordId === row.latestItem?.id)
                     || (

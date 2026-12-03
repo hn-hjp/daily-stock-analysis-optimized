@@ -9,22 +9,49 @@ degradation is reported explicitly. Rewritten for DSA's read-only
 """
 from __future__ import annotations
 
+import itertools
 import logging
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+from src.core.portfolio_backtest import STRATEGY_PARAM_GRIDS, strategy_warmup_bars
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_GRIDS: Dict[str, List[Dict[str, Any]]] = {
-    "buy_and_hold": [{}],
-    "ma_cross": [
-        {"fast": 5, "slow": 20},
-        {"fast": 10, "slow": 30},
-        {"fast": 20, "slow": 60},
-    ],
-}
+DEFAULT_GRIDS = STRATEGY_PARAM_GRIDS
 DEFAULT_OBJECTIVE = "total_return_pct"
+
+# Objectives with clear direction and comparable across parameter sets.
+# Win rate / trade count / holding days are degenerate when trades are few
+# (TSP guards.py), so they are display-only and rejected as ranking targets.
+PRIMARY_OBJECTIVES: Dict[str, str] = {
+    "total_return_pct": "max",
+    "cagr_pct": "max",
+    "sharpe_ratio": "max",
+    "sortino_ratio": "max",
+    "calmar_ratio": "max",
+    "profit_factor": "max",
+    "max_drawdown_pct": "min",
+}
+DEGENERATE_OBJECTIVES = frozenset(
+    {"closed_trade_win_rate_pct", "trade_count", "closed_trade_count", "avg_realized_pnl"}
+)
+
+
+def validate_objective(objective: str) -> str:
+    if objective in DEGENERATE_OBJECTIVES:
+        raise ValueError(
+            f"{objective!r} 会随交易数退化，不能作为参数排名目标；"
+            f"可选: {sorted(PRIMARY_OBJECTIVES)}"
+        )
+    if objective not in PRIMARY_OBJECTIVES:
+        raise ValueError(f"未知优化目标 {objective!r}；可选: {sorted(PRIMARY_OBJECTIVES)}")
+    return PRIMARY_OBJECTIVES[objective]
+
+
+def objective_direction(objective: str) -> str:
+    return validate_objective(objective)
 
 
 @dataclass(frozen=True)
@@ -150,13 +177,22 @@ def expand_param_grid(
 ) -> List[Dict[str, Any]]:
     if strategy == "buy_and_hold":
         return [{}]
-    if strategy != "ma_cross":
-        raise ValueError(f"unsupported strategy for walk-forward: {strategy!r}")
+    if strategy not in DEFAULT_GRIDS:
+        raise ValueError(
+            f"Unknown strategy {strategy!r}. Available: {', '.join(DEFAULT_GRIDS)}"
+        )
     if not grid:
-        return list(DEFAULT_GRIDS[strategy])
-    fast_values = list(grid.get("fast") or [5])
-    slow_values = list(grid.get("slow") or [20, 30, 60])
-    return [{"fast": fast, "slow": slow} for fast in fast_values for slow in slow_values]
+        return [dict(item) for item in DEFAULT_GRIDS[strategy]]
+    base = dict(DEFAULT_GRIDS[strategy][0])
+    supplied = dict(grid)
+    unknown = set(supplied) - set(base)
+    if unknown:
+        raise ValueError(f"策略 {strategy} 不支持的参数: {sorted(unknown)}")
+    values = [list(supplied.get(key) or [base[key]]) for key in base]
+    return [
+        {key: value for key, value in zip(base.keys(), combo)}
+        for combo in itertools.product(*values)
+    ]
 
 
 def run_walkforward(
@@ -172,10 +208,14 @@ def run_walkforward(
     param_grid: Optional[Dict[str, Sequence[Any]]] = None,
     base_config: Optional[Dict[str, Any]] = None,
     objective: str = DEFAULT_OBJECTIVE,
-    direction: str = "max",
+    direction: Optional[str] = None,
     min_trades_oos: int = 1,
 ) -> Dict[str, Any]:
     """Run IS parameter selection + OOS verification for every fold."""
+    direction = direction or objective_direction(objective)
+    validate_objective(objective)
+    if direction not in ("max", "min"):
+        raise ValueError("direction 只能是 'max' 或 'min'")
     folds = generate_folds(
         start_date,
         end_date,
@@ -206,7 +246,7 @@ def run_walkforward(
                 end_date=fold.train_end,
                 strategy=strategy,
                 config={**base, **params},
-                warmup_bars=int(params.get("slow") or 20) + 5,
+                warmup_bars=strategy_warmup_bars(strategy, params),
             )
             value = score(is_result)
             if value is None:
@@ -223,7 +263,7 @@ def run_walkforward(
             end_date=fold.test_end,
             strategy=strategy,
             config={**base, **best_params},
-            warmup_bars=int(best_params.get("slow") or 20) + 5,
+            warmup_bars=strategy_warmup_bars(strategy, best_params),
         )
         oos_score = score(oos_result)
         if oos_score is None:

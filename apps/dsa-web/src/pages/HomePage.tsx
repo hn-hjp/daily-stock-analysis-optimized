@@ -14,6 +14,7 @@ import { analysisApi, DuplicateTaskError } from '../api/analysis';
 import { historyApi } from '../api/history';
 import { agentApi, type SkillInfo } from '../api/agent';
 import { systemConfigApi } from '../api/systemConfig';
+import { portfolioApi } from '../api/portfolio';
 import { ApiErrorAlert, Button, Drawer, EmptyState, InlineAlert } from '../components/common';
 import { DashboardStateBlock } from '../components/dashboard';
 import { StockAutocomplete } from '../components/StockAutocomplete';
@@ -46,6 +47,7 @@ import type {
   TaskInfo,
 } from '../types/analysis';
 import type { RunFlowSnapshotSource } from '../types/runFlow';
+import type { PortfolioHoldingsResponse } from '../types/portfolio';
 import { getTodayInShanghai, shiftDateKey } from '../utils/format';
 import { useStockIndex } from '../hooks/useStockIndex';
 import { resolveRegisteredIndexCanonical, toAssetAwareCodeKey, type AssetAwareAssetType } from '../utils/stockCode';
@@ -305,6 +307,10 @@ const HomePage: React.FC = () => {
   ));
   const [isBatchAnalyzingWatchlist, setIsBatchAnalyzingWatchlist] = useState(false);
   const [batchAnalyzeStatus, setBatchAnalyzeStatus] = useState<BatchAnalyzeStatus>(null);
+  const [holdingsPayload, setHoldingsPayload] = useState<PortfolioHoldingsResponse | null>(null);
+  const [isLoadingHoldings, setIsLoadingHoldings] = useState(false);
+  const [holdingsLoadError, setHoldingsLoadError] = useState(false);
+  const [holdingsRefreshVersion, setHoldingsRefreshVersion] = useState(0);
   const [watchlistHistoryItemsByCode, setWatchlistHistoryItemsByCode] = useState<Map<string, StockBarItem>>(new Map());
   const [watchlistHistoryLookupState, setWatchlistHistoryLookupState] = useState<WatchlistHistoryLookupState>({
     signature: '',
@@ -329,6 +335,30 @@ const HomePage: React.FC = () => {
   const strategyButtonRef = useRef<HTMLButtonElement | null>(null);
   const strategyItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const strategyInitialFocusIndexRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setIsLoadingHoldings(true);
+    setHoldingsLoadError(false);
+    portfolioApi.getHoldings()
+      .then((data) => {
+        if (!active) return;
+        setHoldingsPayload(data);
+      })
+      .catch(() => {
+        if (!active) return;
+        // Fail-open: a portfolio read failure must not break the watchlist view.
+        setHoldingsLoadError(true);
+        setHoldingsPayload(null);
+      })
+      .finally(() => {
+        if (!active) return;
+        setIsLoadingHoldings(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [holdingsRefreshVersion]);
 
   const stopMarketReviewPolling = useCallback(() => {
     if (marketReviewPollTimer.current !== null) {
@@ -1161,6 +1191,67 @@ const HomePage: React.FC = () => {
     return tasksByCode;
   }, [activeTasks]);
 
+  const holdingsRows = useMemo<HomeWatchlistRow[]>(() => (
+    (holdingsPayload?.items ?? []).map((item) => {
+      const identity = getWatchlistCodeIdentity(item.symbol);
+      const key = identity.key;
+      const latestItem = key
+        ? stockBarItemByCode.get(key) ?? watchlistHistoryItemsByCode.get(key)
+        : undefined;
+      const isTodayStatusLoading = isLoadingStockBar && !latestItem;
+      return {
+        code: item.symbol,
+        assetType: identity.assetType,
+        identityKey: key,
+        latestItem,
+        analyzedToday: Boolean(latestItem) && getShanghaiDateKey(latestItem?.lastAnalysisTime) === todayDateKey,
+        isTodayStatusLoading,
+        isTodayStatusUnknown: false,
+        activeTask: key ? activeTaskByCode.get(key) : undefined,
+        held: true,
+        holding: {
+          quantity: item.quantity,
+          avgCost: item.avgCost,
+          marketValueBase: item.marketValueBase,
+          unrealizedPnlBase: item.unrealizedPnlBase,
+          accountCount: item.accountCount,
+        },
+      };
+    })
+  ), [
+    activeTaskByCode,
+    getWatchlistCodeIdentity,
+    holdingsPayload,
+    isLoadingStockBar,
+    stockBarItemByCode,
+    todayDateKey,
+    watchlistHistoryItemsByCode,
+  ]);
+
+  const holdingIdentityKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const row of holdingsRows) {
+      if (row.identityKey) {
+        keys.add(row.identityKey);
+      } else {
+        keys.add(getWatchlistCodeIdentity(row.code).key);
+      }
+    }
+    return keys;
+  }, [getWatchlistCodeIdentity, holdingsRows]);
+
+  const pendingHoldingsCodes = useMemo(
+    () => holdingsRows
+      .filter(isWatchlistRowPendingAnalysis)
+      .map((row) => row.code),
+    [holdingsRows],
+  );
+
+  const holdingsTodayStatusBlocked = useMemo(
+    () => holdingsRows.some((row) => row.isTodayStatusLoading || row.isTodayStatusUnknown),
+    [holdingsRows],
+  );
+
   const watchlistRows = useMemo<HomeWatchlistRow[]>(() => (
     watchlistState.watchlistCodes.map((code) => {
       const identity = getWatchlistCodeIdentity(code);
@@ -1208,12 +1299,14 @@ const HomePage: React.FC = () => {
         isTodayStatusLoading,
         isTodayStatusUnknown,
         activeTask: key ? activeTaskByCode.get(key) : undefined,
+        held: Boolean(key && holdingIdentityKeys.has(key)),
       };
     })
   ), [
     activeTaskByCode,
     canLookupWatchlistHistory,
     completedTaskRefreshPendingCounts,
+    holdingIdentityKeys,
     isLoadingStockBar,
     stockBarRefreshFailed,
     getWatchlistCodeIdentity,
@@ -1271,14 +1364,24 @@ const HomePage: React.FC = () => {
       });
   }, [todayDateKey, todayHistoryItems]);
 
-  const handleAnalyzeWatchlist = useCallback(async (mode: WatchlistAnalyzeMode) => {
+  const submitBatchAnalysis = useCallback(async ({
+    mode,
+    sourceCodes,
+    pendingStatusBlocked,
+    targetTab,
+  }: {
+    mode: WatchlistAnalyzeMode;
+    sourceCodes: string[];
+    pendingStatusBlocked: boolean;
+    targetTab: 'watchlist' | 'holdings';
+  }) => {
     // The workspace button is disabled while the registry loads, but keep this
     // guard at the action boundary so no alternate caller can dedupe an index
     // alias with a same-code stock using the temporary fail-open key.
     if (!isStockIndexReady) {
       return;
     }
-    if (mode === 'pending' && watchlistTodayStatusBlocked) {
+    if (mode === 'pending' && pendingStatusBlocked) {
       setBatchAnalyzeStatus({
         variant: 'warning',
         message: t('watchlist.pendingStatusUnavailable'),
@@ -1286,7 +1389,6 @@ const HomePage: React.FC = () => {
       return;
     }
 
-    const sourceCodes = mode === 'pending' ? pendingWatchlistCodes : watchlistState.watchlistCodes;
     const seen = new Set<string>();
     const targetCodes = sourceCodes.filter((code) => {
       const key = getWatchlistCodeKey(code);
@@ -1358,7 +1460,7 @@ const HomePage: React.FC = () => {
       // Reconcile even after a failed request: a timeout or disconnect may occur
       // after the server has accepted tasks, and earlier chunks may be running.
       await refreshActiveTasks();
-      setSidebarWorkspaceTab('watchlist');
+      setSidebarWorkspaceTab(targetTab);
 
       if (submissionError) {
         if (acceptedCount > 0 || duplicateCount > 0 || rejectedCount > 0) {
@@ -1417,13 +1519,30 @@ const HomePage: React.FC = () => {
     getWatchlistCodeKey,
     isStockIndexReady,
     notify,
-    pendingWatchlistCodes,
     refreshActiveTasks,
     selectedAnalysisSkills,
     t,
-    watchlistTodayStatusBlocked,
-    watchlistState.watchlistCodes,
   ]);
+
+  const handleAnalyzeWatchlist = useCallback(
+    (mode: WatchlistAnalyzeMode) => submitBatchAnalysis({
+      mode,
+      sourceCodes: mode === 'pending' ? pendingWatchlistCodes : watchlistState.watchlistCodes,
+      pendingStatusBlocked: watchlistTodayStatusBlocked,
+      targetTab: 'watchlist',
+    }),
+    [pendingWatchlistCodes, submitBatchAnalysis, watchlistState.watchlistCodes, watchlistTodayStatusBlocked],
+  );
+
+  const handleAnalyzeHoldings = useCallback(
+    (mode: WatchlistAnalyzeMode) => submitBatchAnalysis({
+      mode,
+      sourceCodes: mode === 'pending' ? pendingHoldingsCodes : holdingsRows.map((row) => row.code),
+      pendingStatusBlocked: holdingsTodayStatusBlocked,
+      targetTab: 'holdings',
+    }),
+    [holdingsRows, holdingsTodayStatusBlocked, pendingHoldingsCodes, submitBatchAnalysis],
+  );
 
   const mergedStockBarItems = useMemo<StockBarItem[]>(() => {
     const latestMarketReview = marketReviewHistoryItems[0];
@@ -1463,7 +1582,14 @@ const HomePage: React.FC = () => {
         />
         <HomeStockWorkspace
           activeTab={sidebarWorkspaceTab}
-          onTabChange={setSidebarWorkspaceTab}
+          onTabChange={(tab) => {
+            setSidebarWorkspaceTab(tab);
+            if (tab === 'holdings') {
+              // Refresh positions when the user enters the holdings tab so an
+              // intraday trade/import shows up without a page reload.
+              setHoldingsRefreshVersion((version) => version + 1);
+            }
+          }}
           watchlistRows={watchlistRows}
           watchlistLoading={watchlistState.isLoading || !isStockIndexReady}
           watchlistActioning={watchlistState.isActioning}
@@ -1472,6 +1598,11 @@ const HomePage: React.FC = () => {
           onRemoveFromWatchlist={watchlistState.removeFromWatchlist}
           onRefreshWatchlist={handleRefreshWatchlist}
           onAnalyzeWatchlist={handleAnalyzeWatchlist}
+          holdingsRows={holdingsRows}
+          holdingsLoading={isLoadingHoldings}
+          holdingsLoadError={holdingsLoadError}
+          onAnalyzeHoldings={handleAnalyzeHoldings}
+          onRefreshHoldings={() => setHoldingsRefreshVersion((version) => version + 1)}
           isBatchAnalyzing={isBatchAnalyzingWatchlist}
           batchStatus={batchAnalyzeStatus}
           todayItems={todayAnalysisItems}
@@ -1494,12 +1625,16 @@ const HomePage: React.FC = () => {
       activeTasks,
       batchAnalyzeStatus,
       handleAnalyzeWatchlist,
+      handleAnalyzeHoldings,
       handleDeleteStock,
       handleHistoryItemClick,
       handleRefreshWatchlist,
       handleTaskPanelCollapsedChange,
+      holdingsLoadError,
+      holdingsRows,
       isBatchAnalyzingWatchlist,
       isDeletingStock,
+      isLoadingHoldings,
       isLoadingStockBar,
       isLoadingTodayAnalysisItems,
       isStockIndexReady,

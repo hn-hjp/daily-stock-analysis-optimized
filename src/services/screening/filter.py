@@ -20,6 +20,13 @@ _DAILY_FILTER_DEFAULTS = {
     "signal_score_min": None,
     "macd_status_whitelist": None,
     "rsi_status_whitelist": None,
+    "require_macd_golden_cross": False,
+    "require_dif_above_zero": False,
+    "require_macd_hist_above_ma5": False,
+    "require_price_new_low": False,
+    "require_dif_not_new_low": False,
+    "require_dif_below_zero": False,
+    "require_macd_hist_below_ma5": False,
     "breakout_20d_pct_min": None,
     "breakout_20d_pct_max": None,
     "range_20d_pct_max": None,
@@ -82,6 +89,13 @@ def apply_hard_filters(df: pd.DataFrame, filters: HardFilterConfig) -> pd.DataFr
     mask = _filter_min(result, mask, ["signal_score"], filters.signal_score_min)
     mask = _filter_in(result, mask, "macd_status", filters.macd_status_whitelist)
     mask = _filter_in(result, mask, "rsi_status", filters.rsi_status_whitelist)
+    mask = _filter_bool_true(result, mask, "macd_golden_cross", filters.require_macd_golden_cross)
+    mask = _filter_bool_true(result, mask, "dif_above_zero", filters.require_dif_above_zero)
+    mask = _filter_bool_true(result, mask, "macd_hist_above_ma5", filters.require_macd_hist_above_ma5)
+    mask = _filter_bool_true(result, mask, "price_new_low", filters.require_price_new_low)
+    mask = _filter_bool_true(result, mask, "dif_not_new_low", filters.require_dif_not_new_low)
+    mask = _filter_bool_true(result, mask, "dif_below_zero", filters.require_dif_below_zero)
+    mask = _filter_bool_true(result, mask, "macd_hist_below_ma5", filters.require_macd_hist_below_ma5)
     mask = _filter_min(result, mask, ["breakout_20d_pct"], filters.breakout_20d_pct_min)
     mask = _filter_max(result, mask, ["breakout_20d_pct"], filters.breakout_20d_pct_max)
     mask = _filter_max(result, mask, ["range_20d_pct"], filters.range_20d_pct_max)
@@ -253,6 +267,20 @@ def hard_filter_rejection_summary(
         record("macd_status_whitelist", _filter_in(df, mask, "macd_status", filters.macd_status_whitelist))
     if filters.rsi_status_whitelist:
         record("rsi_status_whitelist", _filter_in(df, mask, "rsi_status", filters.rsi_status_whitelist))
+    if filters.require_macd_golden_cross:
+        record("require_macd_golden_cross", _filter_bool_true(df, mask, "macd_golden_cross", True))
+    if filters.require_dif_above_zero:
+        record("require_dif_above_zero", _filter_bool_true(df, mask, "dif_above_zero", True))
+    if filters.require_macd_hist_above_ma5:
+        record("require_macd_hist_above_ma5", _filter_bool_true(df, mask, "macd_hist_above_ma5", True))
+    if filters.require_price_new_low:
+        record("require_price_new_low", _filter_bool_true(df, mask, "price_new_low", True))
+    if filters.require_dif_not_new_low:
+        record("require_dif_not_new_low", _filter_bool_true(df, mask, "dif_not_new_low", True))
+    if filters.require_dif_below_zero:
+        record("require_dif_below_zero", _filter_bool_true(df, mask, "dif_below_zero", True))
+    if filters.require_macd_hist_below_ma5:
+        record("require_macd_hist_below_ma5", _filter_bool_true(df, mask, "macd_hist_below_ma5", True))
     record_min("breakout_20d_pct_min", ["breakout_20d_pct"], filters.breakout_20d_pct_min)
     record_max("breakout_20d_pct_max", ["breakout_20d_pct"], filters.breakout_20d_pct_max)
     record_max("range_20d_pct_max", ["range_20d_pct"], filters.range_20d_pct_max)
@@ -353,6 +381,20 @@ def hard_filter_waterfall(
         record("macd_status_whitelist", _filter_in(df, mask, "macd_status", filters.macd_status_whitelist), ["macd_status"])
     if filters.rsi_status_whitelist:
         record("rsi_status_whitelist", _filter_in(df, mask, "rsi_status", filters.rsi_status_whitelist), ["rsi_status"])
+    if filters.require_macd_golden_cross:
+        record("require_macd_golden_cross", _filter_bool_true(df, mask, "macd_golden_cross", True), ["macd_golden_cross"])
+    if filters.require_dif_above_zero:
+        record("require_dif_above_zero", _filter_bool_true(df, mask, "dif_above_zero", True), ["dif_above_zero"])
+    if filters.require_macd_hist_above_ma5:
+        record("require_macd_hist_above_ma5", _filter_bool_true(df, mask, "macd_hist_above_ma5", True), ["macd_hist_above_ma5"])
+    if filters.require_price_new_low:
+        record("require_price_new_low", _filter_bool_true(df, mask, "price_new_low", True), ["price_new_low"])
+    if filters.require_dif_not_new_low:
+        record("require_dif_not_new_low", _filter_bool_true(df, mask, "dif_not_new_low", True), ["dif_not_new_low"])
+    if filters.require_dif_below_zero:
+        record("require_dif_below_zero", _filter_bool_true(df, mask, "dif_below_zero", True), ["dif_below_zero"])
+    if filters.require_macd_hist_below_ma5:
+        record("require_macd_hist_below_ma5", _filter_bool_true(df, mask, "macd_hist_below_ma5", True), ["macd_hist_below_ma5"])
     record_min("breakout_20d_pct_min", ["breakout_20d_pct"], filters.breakout_20d_pct_min)
     record_max("breakout_20d_pct_max", ["breakout_20d_pct"], filters.breakout_20d_pct_max)
     record_max("range_20d_pct_max", ["range_20d_pct"], filters.range_20d_pct_max)
@@ -384,6 +426,13 @@ def requires_daily_features(filters: HardFilterConfig) -> bool:
         filters.signal_score_min is not None,
         bool(filters.macd_status_whitelist),
         bool(filters.rsi_status_whitelist),
+        filters.require_macd_golden_cross,
+        filters.require_dif_above_zero,
+        filters.require_macd_hist_above_ma5,
+        filters.require_price_new_low,
+        filters.require_dif_not_new_low,
+        filters.require_dif_below_zero,
+        filters.require_macd_hist_below_ma5,
         filters.breakout_20d_pct_min is not None,
         filters.breakout_20d_pct_max is not None,
         filters.range_20d_pct_max is not None,

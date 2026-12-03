@@ -158,6 +158,11 @@ def _resolve_strategies_dir() -> Path:
     return _parse_optional_path_env("STRATEGIES_DIR") or _default_strategies_dir()
 
 
+def _resolve_custom_strategies_dir(data_dir: Path) -> Path:
+    """User-authored strategies live under the data dir so built-in YAMLs stay read-only."""
+    return _parse_optional_path_env("CUSTOM_STRATEGIES_DIR") or (data_dir / "custom_strategies")
+
+
 @dataclass
 class Config:
     """Runtime configuration, loaded from env vars."""
@@ -200,6 +205,9 @@ class Config:
 
     # Strategy directory
     strategies_dir: Path = field(default_factory=_default_strategies_dir)
+
+    # User-authored strategy directory; custom strategies override built-ins by name.
+    custom_strategies_dir: Path | None = None
 
     # Optional deterministic industry/concept enrichment.
     industry_map_files: list[Path] = field(default_factory=list)
@@ -333,6 +341,7 @@ class Config:
                 "SNAPSHOT_FALLBACK_MAX_AGE_HOURS"
             ),
             strategies_dir=_resolve_strategies_dir(),
+            custom_strategies_dir=_resolve_custom_strategies_dir(data_dir),
             industry_map_files=[
                 Path(item)
                 for item in _parse_csv_env("INDUSTRY_MAP_FILES", [])

@@ -34,6 +34,9 @@ ALL_FIELDS = {
     "volume_ratio_20d": 5, "body_pct": 5, "pullback_to_ma20_pct": 5,
     "consolidation_days_20d": 5, "volatility_20d_pct": 5,
     "max_drawdown_20d_pct": 5, "atr_20_pct": 5,
+    "macd_golden_cross": True, "dif_above_zero": True, "macd_hist_above_ma5": True,
+    "price_new_low": True, "dif_not_new_low": True, "dif_below_zero": True,
+    "macd_hist_below_ma5": True,
 }
 
 

@@ -15,10 +15,13 @@ from src.config import Config
 from src.services.screening.config import Config as ScreeningRuntimeConfig
 from src.services.screening.filter import check_hard_filters, validate_check_snapshot
 from src.services.screening.strategy import (
-    get_strategy_load_errors,
+    get_strategy_load_errors_merged,
     load_all_strategies,
+    load_all_strategies_merged,
     validate_strategy_text,
 )
+from src.services.screening import custom_strategy_store
+from src.services.screening.custom_strategy_store import StrategyStoreError
 from src.services.screening_service import ScreeningService, _ensure_screening_enabled
 from src.services.system_config_service import ConfigConflictError, SystemConfigService
 from src.services.task_queue import TaskStatus as QueueTaskStatus
@@ -80,6 +83,8 @@ class ScreeningStrategyResponse(BaseModel):
     market_scope: List[str] = Field(default_factory=list)
     market: str = ""
     analysis_skills: List[str] = Field(default_factory=list)
+    source: str = "builtin"
+    yaml: str = ""
 
 
 class ScreeningScreenAccepted(BaseModel):
@@ -106,6 +111,27 @@ class ScreeningStrategyValidateRequest(BaseModel):
     """Read-only validation: the YAML text is parsed but never written."""
 
     yaml: str = Field(..., min_length=1, max_length=64 * 1024)
+
+
+class ScreeningStrategyCustomRequest(BaseModel):
+    """Create/update payload for a user-authored strategy."""
+
+    yaml: str = Field(..., min_length=1, max_length=64 * 1024)
+
+
+_STORE_ERROR_STATUS = {
+    "invalid_strategy_name": 422,
+    "invalid_strategy_yaml": 422,
+    "strategy_name_mismatch": 422,
+    "duplicate_strategy_name": 409,
+    "builtin_strategy_protected": 403,
+    "strategy_not_found": 404,
+}
+
+
+def _store_http_error(exc: StrategyStoreError) -> HTTPException:
+    status = _STORE_ERROR_STATUS.get(exc.code, 422)
+    return api_error(status, exc.code, exc.message, detail={"issues": exc.issues})
 
 
 class ScreeningStrategyIssue(BaseModel):
@@ -160,12 +186,12 @@ def screening_strategies(
 )
 def screening_strategy_load_errors() -> ScreeningStrategyLoadErrorsResponse:
     """A3: make ``logger.warning + continue`` observable from the API."""
-    strategies_dir = ScreeningRuntimeConfig.from_env().strategies_dir
-    errors = get_strategy_load_errors(strategies_dir)
+    runtime = ScreeningRuntimeConfig.from_env()
+    errors = get_strategy_load_errors_merged(runtime.strategies_dir, runtime.custom_strategies_dir)
     return ScreeningStrategyLoadErrorsResponse(
         count=len(errors),
         errors=errors,
-        strategies_dir=str(strategies_dir),
+        strategies_dir=str(runtime.strategies_dir),
     )
 
 
@@ -184,6 +210,57 @@ def screening_strategy_validate(
         issues=[ScreeningStrategyIssue(**issue) for issue in result["issues"]],
         strategy=result["strategy"],
     )
+
+
+@router.get("/strategies/custom", summary="List user-authored screening strategies")
+def screening_custom_strategies() -> Dict[str, Any]:
+    entries = [entry.to_dict() for entry in custom_strategy_store.list_custom()]
+    return {"enabled": True, "strategies": entries, "strategy_count": len(entries)}
+
+
+@router.get("/strategies/custom/{name}", summary="Read a custom strategy YAML")
+def screening_custom_strategy_detail(name: str) -> Dict[str, Any]:
+    try:
+        entry = custom_strategy_store.read(name)
+    except StrategyStoreError as exc:
+        raise _store_http_error(exc) from exc
+    return {"enabled": True, **entry.to_dict()}
+
+
+@router.post(
+    "/strategies/custom",
+    status_code=201,
+    summary="Create a custom screening strategy after validation",
+)
+def screening_custom_strategy_create(
+    payload: ScreeningStrategyCustomRequest,
+) -> Dict[str, Any]:
+    try:
+        entry = custom_strategy_store.create(payload.yaml)
+    except StrategyStoreError as exc:
+        raise _store_http_error(exc) from exc
+    return {"enabled": True, **entry.to_dict()}
+
+
+@router.put("/strategies/custom/{name}", summary="Update a custom screening strategy after validation")
+def screening_custom_strategy_update(
+    name: str,
+    payload: ScreeningStrategyCustomRequest,
+) -> Dict[str, Any]:
+    try:
+        entry = custom_strategy_store.update(name, payload.yaml)
+    except StrategyStoreError as exc:
+        raise _store_http_error(exc) from exc
+    return {"enabled": True, **entry.to_dict()}
+
+
+@router.delete("/strategies/custom/{name}", summary="Delete a custom screening strategy")
+def screening_custom_strategy_delete(name: str) -> Dict[str, Any]:
+    try:
+        custom_strategy_store.delete(name)
+    except StrategyStoreError as exc:
+        raise _store_http_error(exc) from exc
+    return {"ok": True, "name": name}
 
 
 @router.get("/hotspots")
@@ -237,7 +314,8 @@ def screening_check(
 ) -> ScreeningCheckResponse:
     """Check supplied values against all strategy hard filters, without fetching."""
     _ensure_screening_enabled(config)
-    strategies = load_all_strategies(ScreeningRuntimeConfig.from_env().strategies_dir)
+    runtime = ScreeningRuntimeConfig.from_env()
+    strategies = load_all_strategies_merged(runtime.strategies_dir, runtime.custom_strategies_dir)
     # Lookup catalog IDs only; never interpolate caller input into a file path.
     strategy = strategies.get(request.strategy)
     if strategy is None:

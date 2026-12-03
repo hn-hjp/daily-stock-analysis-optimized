@@ -1344,6 +1344,22 @@ class Config:
     backtest_min_age_days: int = 14
     backtest_engine_version: str = "v1.1"
     backtest_neutral_band_pct: float = 2.0
+    # 样本可信度门槛（不足时只展示，不出“准/不准”结论）
+    backtest_min_completed_samples: int = 30
+    backtest_min_distinct_trade_dates: int = 5
+
+    # === 可执行策略回测 ===
+    portfolio_backtest_strategy: str = "ma_trend"
+    portfolio_backtest_initial_cash: float = 100000.0
+    portfolio_backtest_cost_profile: str = "cn_2023"
+    portfolio_backtest_stop_loss_pct: float = 0.0
+    portfolio_backtest_take_profit_pct: float = 0.0
+    portfolio_backtest_max_holding_days: int = 0
+    portfolio_backtest_wf_train_days: int = 252
+    portfolio_backtest_wf_test_days: int = 126
+    portfolio_backtest_wf_step_days: int = 126
+    portfolio_backtest_wf_min_trades_oos: int = 1
+    portfolio_backtest_wf_objective: str = "calmar_ratio"
 
     # === ETF 轮动配置（仅 --etf-rotation 使用）===
     etf_rotation_pool: List[str] = field(default_factory=lambda: list(DEFAULT_ETF_ROTATION_POOL))
@@ -2414,6 +2430,78 @@ class Config:
                 field_name='BACKTEST_NEUTRAL_BAND_PCT',
                 minimum=0.0,
             ),
+            backtest_min_completed_samples=parse_env_int(
+                os.getenv('BACKTEST_MIN_COMPLETED_SAMPLES'),
+                30,
+                field_name='BACKTEST_MIN_COMPLETED_SAMPLES',
+                minimum=1,
+            ),
+            backtest_min_distinct_trade_dates=parse_env_int(
+                os.getenv('BACKTEST_MIN_DISTINCT_TRADE_DATES'),
+                5,
+                field_name='BACKTEST_MIN_DISTINCT_TRADE_DATES',
+                minimum=1,
+            ),
+            portfolio_backtest_strategy=(
+                os.getenv('PORTFOLIO_BACKTEST_STRATEGY', 'ma_trend') or 'ma_trend'
+            ).strip(),
+            portfolio_backtest_initial_cash=parse_env_float(
+                os.getenv('PORTFOLIO_BACKTEST_INITIAL_CASH'),
+                100000.0,
+                field_name='PORTFOLIO_BACKTEST_INITIAL_CASH',
+                minimum=1.0,
+            ),
+            portfolio_backtest_cost_profile=(
+                os.getenv('PORTFOLIO_BACKTEST_COST_PROFILE', 'cn_2023') or 'cn_2023'
+            ).strip(),
+            portfolio_backtest_stop_loss_pct=parse_env_float(
+                os.getenv('PORTFOLIO_BACKTEST_STOP_LOSS_PCT'),
+                0.0,
+                field_name='PORTFOLIO_BACKTEST_STOP_LOSS_PCT',
+                minimum=0.0,
+                maximum=100.0,
+            ),
+            portfolio_backtest_take_profit_pct=parse_env_float(
+                os.getenv('PORTFOLIO_BACKTEST_TAKE_PROFIT_PCT'),
+                0.0,
+                field_name='PORTFOLIO_BACKTEST_TAKE_PROFIT_PCT',
+                minimum=0.0,
+                maximum=1000.0,
+            ),
+            portfolio_backtest_max_holding_days=parse_env_int(
+                os.getenv('PORTFOLIO_BACKTEST_MAX_HOLDING_DAYS'),
+                0,
+                field_name='PORTFOLIO_BACKTEST_MAX_HOLDING_DAYS',
+                minimum=0,
+            ),
+            portfolio_backtest_wf_train_days=parse_env_int(
+                os.getenv('PORTFOLIO_BACKTEST_WF_TRAIN_DAYS'),
+                252,
+                field_name='PORTFOLIO_BACKTEST_WF_TRAIN_DAYS',
+                minimum=20,
+            ),
+            portfolio_backtest_wf_test_days=parse_env_int(
+                os.getenv('PORTFOLIO_BACKTEST_WF_TEST_DAYS'),
+                126,
+                field_name='PORTFOLIO_BACKTEST_WF_TEST_DAYS',
+                minimum=5,
+            ),
+            portfolio_backtest_wf_step_days=parse_env_int(
+                os.getenv('PORTFOLIO_BACKTEST_WF_STEP_DAYS'),
+                126,
+                field_name='PORTFOLIO_BACKTEST_WF_STEP_DAYS',
+                minimum=5,
+            ),
+            portfolio_backtest_wf_min_trades_oos=parse_env_int(
+                os.getenv('PORTFOLIO_BACKTEST_WF_MIN_TRADES_OOS'),
+                1,
+                field_name='PORTFOLIO_BACKTEST_WF_MIN_TRADES_OOS',
+                minimum=0,
+            ),
+            portfolio_backtest_wf_objective=(
+                os.getenv('PORTFOLIO_BACKTEST_WF_OBJECTIVE', 'calmar_ratio')
+                or 'calmar_ratio'
+            ).strip(),
             etf_rotation_pool=cls._parse_etf_rotation_pool(os.getenv('ETF_ROTATION_POOL')),
             etf_rotation_safe_asset=(
                 os.getenv('ETF_ROTATION_SAFE_ASSET', DEFAULT_ETF_ROTATION_SAFE_ASSET) or ''

@@ -117,7 +117,6 @@ export function SectionTitle({
           <button
             type="button"
             onClick={onConfig}
-            title={configTitle ?? '配置计算方式'}
             aria-label={configTitle ?? '配置计算方式'}
             className="rounded p-0.5 text-muted-text transition-colors hover:bg-elevated hover:text-cyan"
           >
@@ -331,7 +330,7 @@ export function DistributionWidget({ data }: { data: DashboardOverview }) {
               <div
                 className={cn('w-full rounded-t-sm', isUp ? 'bg-danger/70' : isDown ? 'bg-success/70' : 'bg-muted-text/50')}
                 style={{ height: `${Math.max(1.5, (bucket.count / max) * 100)}%` }}
-                title={`${bucket.label}: ${bucket.count} 只 (${bucket.pct.toFixed(1)}%)`}
+                aria-label={`${bucket.label}: ${bucket.count} 只 (${bucket.pct.toFixed(1)}%)`}
               />
               <span className="w-full whitespace-nowrap text-center text-[9px] leading-tight text-muted-text">{bucket.label}</span>
             </div>
@@ -456,7 +455,7 @@ export function LimitLadderWidget({ data }: { data: DashboardOverview }) {
 function SectorRow({ item }: { item: DashboardSectorItem }) {
   return (
     <div className="flex items-center gap-1.5">
-      <span className="min-w-0 flex-1 truncate text-[11px] text-foreground" title={`${item.name} · ${item.count} 只`}>
+      <span className="min-w-0 flex-1 truncate text-[11px] text-foreground" aria-label={`${item.name} · ${item.count} 只`}>
         {item.name}
         <span className="ml-1 text-[9px] text-muted-text">{item.count}</span>
       </span>

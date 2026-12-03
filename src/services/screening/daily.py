@@ -39,6 +39,13 @@ _DAILY_FEATURE_DEFAULTS = {
     "ma_bullish": pd.NA,
     "price_above_ma20": pd.NA,
     "macd_status": "",
+    "macd_golden_cross": pd.NA,
+    "dif_above_zero": pd.NA,
+    "macd_hist_above_ma5": pd.NA,
+    "price_new_low": pd.NA,
+    "dif_not_new_low": pd.NA,
+    "dif_below_zero": pd.NA,
+    "macd_hist_below_ma5": pd.NA,
     "rsi_status": "",
     "rsi14": pd.NA,
     "signal_score": pd.NA,
@@ -1038,6 +1045,7 @@ def compute_daily_features(hist: pd.DataFrame) -> dict[str, object]:
     close = pd.to_numeric(df["close"], errors="coerce").dropna()
     if close.empty:
         raise RuntimeError("daily history has no valid close price")
+    low = pd.to_numeric(df["low"], errors="coerce").reindex(close.index)
 
     ma5 = close.rolling(5).mean()
     ma20 = close.rolling(20).mean()
@@ -1054,6 +1062,8 @@ def compute_daily_features(hist: pd.DataFrame) -> dict[str, object]:
     change_60d = (last_close / base_close - 1.0) * 100 if base_close > 0 else None
 
     macd_status = _compute_macd_status(close)
+    macd_cross = _compute_macd_cross_features(close)
+    bearish_div = _compute_bearish_divergence_features(close, low)
     rsi_value = _compute_rsi(close)
     rsi_status = _classify_rsi(rsi_value)
     ma_bullish = _is_true(last_ma5 is not None and last_ma20 is not None and last_ma60 is not None
@@ -1076,6 +1086,13 @@ def compute_daily_features(hist: pd.DataFrame) -> dict[str, object]:
         "ma_bullish": ma_bullish,
         "price_above_ma20": price_above_ma20,
         "macd_status": macd_status,
+        "macd_golden_cross": macd_cross["macd_golden_cross"],
+        "dif_above_zero": macd_cross["dif_above_zero"],
+        "macd_hist_above_ma5": macd_cross["macd_hist_above_ma5"],
+        "price_new_low": bearish_div["price_new_low"],
+        "dif_not_new_low": bearish_div["dif_not_new_low"],
+        "dif_below_zero": bearish_div["dif_below_zero"],
+        "macd_hist_below_ma5": bearish_div["macd_hist_below_ma5"],
         "rsi_status": rsi_status,
         "rsi14": None if rsi_value is None else round(float(rsi_value), 4),
         "signal_score": round(float(signal_score), 4),
@@ -1329,6 +1346,100 @@ def _compute_macd_status(close: pd.Series) -> str:
     if last_diff < last_dea and last_diff < 0:
         return "bearish"
     return "neutral"
+
+
+def _compute_macd_cross_features(close: pd.Series) -> dict[str, object]:
+    """TDX-style MACD cross / zero-axis / histogram-strength flags.
+
+    DIF = EMA(C,12) - EMA(C,26), DEA = EMA(DIF,9), HIST = (DIF-DEA)*2.
+    Golden cross: previous DIF <= previous DEA and today DIF > DEA.
+    Histogram stronger than its 5-period mean means expanding bullish momentum.
+    """
+    empty = {
+        "macd_golden_cross": False,
+        "dif_above_zero": False,
+        "macd_hist_above_ma5": False,
+    }
+    if len(close) < 35:
+        return empty
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    dif = ema12 - ema26
+    dea = dif.ewm(span=9, adjust=False).mean()
+    hist = (dif - dea) * 2
+    hist_ma5 = hist.rolling(5).mean()
+
+    if pd.isna(dif.iloc[-1]) or pd.isna(dea.iloc[-1]) or pd.isna(dif.iloc[-2]) or pd.isna(dea.iloc[-2]):
+        return empty
+    last_dif = float(dif.iloc[-1])
+    prev_dif = float(dif.iloc[-2])
+    last_dea = float(dea.iloc[-1])
+    prev_dea = float(dea.iloc[-2])
+
+    last_hist = _last_float(hist)
+    last_hist_ma5 = _last_float(hist_ma5)
+    if last_hist is None:
+        return empty
+
+    golden_cross = prev_dif <= prev_dea and last_dif > last_dea
+    dif_positive = last_dif > 0
+    hist_stronger = last_hist_ma5 is not None and last_hist > last_hist_ma5
+    return {
+        "macd_golden_cross": _is_true(golden_cross),
+        "dif_above_zero": _is_true(dif_positive),
+        "macd_hist_above_ma5": _is_true(hist_stronger),
+    }
+
+
+def _compute_bearish_divergence_features(
+    close: pd.Series,
+    low: pd.Series,
+    lookback: int = 20,
+) -> dict[str, object]:
+    """TDX-style bullish divergence + exhausted-bearish-momentum flags.
+
+    Price makes a new N-period low while DIF does not make a new low (divergence),
+    DIF stays below zero, and the histogram has fallen below its 5-period mean
+    (exhausted green/purple bar). Feeds a watchlist candidate setup waiting for a
+    stabilizing golden cross.
+    """
+    empty = {
+        "price_new_low": False,
+        "dif_not_new_low": False,
+        "dif_below_zero": False,
+        "macd_hist_below_ma5": False,
+    }
+    if len(close) < 35 or len(low) < lookback:
+        return empty
+
+    ema12 = close.ewm(span=12, adjust=False).mean()
+    ema26 = close.ewm(span=26, adjust=False).mean()
+    dif = ema12 - ema26
+    dea = dif.ewm(span=9, adjust=False).mean()
+    hist = (dif - dea) * 2
+    hist_ma5 = hist.rolling(5).mean()
+
+    last_dif = _last_float(dif)
+    last_hist = _last_float(hist)
+    last_hist_ma5 = _last_float(hist_ma5)
+    last_low = _last_float(low)
+    dif_min = _last_float(dif.rolling(lookback).min())
+    low_min = _last_float(low.rolling(lookback).min())
+    if last_dif is None or last_hist is None or last_hist_ma5 is None:
+        return empty
+    if last_low is None or dif_min is None or low_min is None:
+        return empty
+
+    price_new_low = last_low <= low_min
+    dif_not_new_low = last_dif > dif_min
+    dif_below_zero = last_dif < 0
+    hist_exhausted = last_hist < last_hist_ma5
+    return {
+        "price_new_low": _is_true(price_new_low),
+        "dif_not_new_low": _is_true(dif_not_new_low),
+        "dif_below_zero": _is_true(dif_below_zero),
+        "macd_hist_below_ma5": _is_true(hist_exhausted),
+    }
 
 
 def _compute_rsi(close: pd.Series, period: int = 14) -> float | None:

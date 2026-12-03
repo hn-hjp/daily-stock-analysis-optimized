@@ -13,6 +13,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 
 from api.app import create_app
 
@@ -86,7 +87,7 @@ class SecurityGuardTestCase(unittest.TestCase):
         self.assertNotIn("guard", sys.modules)
         self.assertEqual(
             [m.cls.__name__ for m in app.user_middleware],
-            ["AuthMiddleware", "CORSMiddleware"],
+            ["GZipMiddleware", "AuthMiddleware", "CORSMiddleware"],
         )
 
     def test_enabled_without_package_raises_clear_error(self):
@@ -99,10 +100,14 @@ class SecurityGuardTestCase(unittest.TestCase):
         app = self._build_app(GUARD_ENABLED="true")
 
         order = [m.cls for m in app.user_middleware]
-        self.assertEqual(order[0], CORSMiddleware)
-        self.assertEqual(order[1], self._guard_cls())
-        self.assertFalse(issubclass(order[1], BaseHTTPMiddleware))  # streaming responses stay unbuffered
-        self.assertEqual(order[2].__name__, "AuthMiddleware")
+        # Starlette builds the stack in reverse order: GZip sits outermost, then
+        # CORS wraps guard so 429/403 responses keep CORS headers, and auth is
+        # innermost so the guard screens the request first.
+        self.assertEqual(order[0], GZipMiddleware)
+        self.assertEqual(order[1], CORSMiddleware)
+        self.assertEqual(order[2], self._guard_cls())
+        self.assertFalse(issubclass(order[2], BaseHTTPMiddleware))  # streaming responses stay unbuffered
+        self.assertEqual(order[3].__name__, "AuthMiddleware")
 
     def test_rate_limit_burst_returns_429_with_cors_headers(self):
         app = self._build_app(GUARD_ENABLED="true", GUARD_RATE_LIMIT="3", GUARD_RATE_LIMIT_WINDOW="60")
@@ -210,9 +215,14 @@ class SecurityGuardTestCase(unittest.TestCase):
         app = self._build_app(GUARD_ENABLED="true")
         client = self._client(app)
 
-        # The app (auth is not configured here) answers, so the guard let the payload through unread.
+        # The app (auth may be enabled in this environment) answers the request,
+        # so the guard let the payload through unread. With auth disabled the
+        # route reports auth_disabled; with auth enabled it rejects the missing
+        # password. Neither answer is the guard's 400 "suspicious" response.
         resp = client.post("/api/v1/auth/login", json={"password": "<script>alert(1)</script>"})
-        self.assertIn("auth_disabled", resp.text)
+        self.assertIn(resp.status_code, (200, 401, 403))
+        self.assertNotIn("Suspicious activity", resp.text)
+        self.assertTrue("auth_disabled" in resp.text or "invalid_password" in resp.text, resp.text)
 
     def test_body_scan_can_be_enabled(self):
         app = self._build_app(GUARD_ENABLED="true", GUARD_SCAN_BODY="true")

@@ -334,3 +334,36 @@ class PortfolioRiskResponse(BaseModel):
     drawdown: Dict[str, Any] = Field(default_factory=dict)
     stop_loss: Dict[str, Any] = Field(default_factory=dict)
     decision_signal_risk: PortfolioDecisionSignalRiskBlock = Field(default_factory=PortfolioDecisionSignalRiskBlock)
+
+
+class PortfolioHoldingAccountAllocation(BaseModel):
+    account_id: Optional[int] = None
+    account_name: Optional[str] = None
+    quantity: float
+
+
+class PortfolioHoldingItem(BaseModel):
+    """A symbol currently held (quantity > 0), aggregated across accounts."""
+
+    symbol: str
+    name: Optional[str] = None
+    market: Optional[str] = None
+    currency: Optional[str] = None
+    quantity: float
+    avg_cost: float
+    total_cost: float
+    market_value_base: float
+    unrealized_pnl_base: float
+    last_price: float
+    price_source: str = "unknown"
+    price_date: Optional[str] = None
+    price_stale: bool = False
+    account_count: int = 1
+    accounts: List[PortfolioHoldingAccountAllocation] = Field(default_factory=list)
+
+
+class PortfolioHoldingsResponse(BaseModel):
+    as_of: str
+    account_count: int
+    item_count: int
+    items: List[PortfolioHoldingItem] = Field(default_factory=list)

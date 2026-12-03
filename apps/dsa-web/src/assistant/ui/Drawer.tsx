@@ -95,7 +95,7 @@ export function AssistantDrawer() {
           <span className="dsa-as-badge">{status?.model ?? '加载中'}</span>
           <div className="dsa-as-spacer" />
           <div style={{ position: 'relative' }}>
-            <button type="button" className="dsa-as-icon-btn" title="会话历史" onClick={event => {
+            <button type="button" className="dsa-as-icon-btn" aria-label="会话历史" onClick={event => {
               event.stopPropagation(); setMenu(menu === 'sessions' ? null : 'sessions')
             }}>
               <ChevronDown size={17} />
@@ -113,7 +113,7 @@ export function AssistantDrawer() {
                       onClick={() => { selectSession(session.id); setMenu(null) }}>
                       {session.id === activeId ? '● ' : ''}{session.title || '新对话'}
                     </button>
-                    <button type="button" className="dsa-as-icon-btn" style={{ width: 22, height: 22 }} title="删除会话"
+                    <button type="button" className="dsa-as-icon-btn" style={{ width: 22, height: 22 }} aria-label="删除会话"
                       onClick={() => deleteSession(session.id)}>
                       <Trash2 size={12} />
                     </button>
@@ -122,18 +122,18 @@ export function AssistantDrawer() {
               </div>
             )}
           </div>
-          <button type="button" className="dsa-as-icon-btn" title="新建对话" onClick={() => { newSession(); setMenu(null) }}>
+          <button type="button" className="dsa-as-icon-btn" aria-label="新建对话" onClick={() => { newSession(); setMenu(null) }}>
             <MessageSquarePlus size={17} />
           </button>
           <div style={{ position: 'relative' }}>
-            <button type="button" className="dsa-as-icon-btn" title="助手设置" onClick={event => {
+            <button type="button" className="dsa-as-icon-btn" aria-label="助手设置" onClick={event => {
               event.stopPropagation(); setMenu(menu === 'settings' ? null : 'settings')
             }}>
               <Settings2 size={17} />
             </button>
             {menu === 'settings' && <SettingsMenu onClose={() => setMenu(null)} />}
           </div>
-          <button type="button" className="dsa-as-icon-btn" title="关闭 (Esc)" onClick={closeAssistant}>
+          <button type="button" className="dsa-as-icon-btn" aria-label="关闭 (Esc)" onClick={closeAssistant}>
             <X size={18} />
           </button>
         </header>
@@ -158,8 +158,8 @@ export function AssistantDrawer() {
               rows={2}
             />
             {sending
-              ? <button type="button" className="dsa-as-send" title="停止" onClick={stopSending}><Square size={16} /></button>
-              : <button type="button" className="dsa-as-send" title="发送" disabled={!input.trim()} onClick={() => submit()}><Send size={17} /></button>}
+              ? <button type="button" className="dsa-as-send" aria-label="停止" onClick={stopSending}><Square size={16} /></button>
+              : <button type="button" className="dsa-as-send" aria-label="发送" disabled={!input.trim()} onClick={() => submit()}><Send size={17} /></button>}
           </div>
           <div className="dsa-as-hint">
             Ctrl/⌘ + K 打开 · Esc 关闭 · 写操作{autoApprove ? '免确认直接执行' : '需确认'}

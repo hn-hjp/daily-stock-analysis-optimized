@@ -7,6 +7,7 @@ import type {
   BacktestResultItem,
   BacktestEvidence,
   PortfolioBacktestRequest,
+  PortfolioWalkForwardRequest,
   PortfolioBacktestResult,
   PerformanceMetrics,
   BacktestPhaseFilter,
@@ -155,7 +156,7 @@ export const backtestApi = {
 
   /** B1 follow-up: rolling IS/OOS validation (read-only). */
   runPortfolioWalkForward: async (
-    params: PortfolioBacktestRequest & { trainDays?: number; testDays?: number; stepDays?: number },
+    params: PortfolioWalkForwardRequest,
   ): Promise<Record<string, unknown>> => {
     const response = await apiClient.post<Record<string, unknown>>(
       '/api/v1/backtest/portfolio/walk-forward',
@@ -163,11 +164,15 @@ export const backtestApi = {
         code: params.code.trim(),
         start_date: params.startDate,
         end_date: params.endDate,
-        strategy: params.strategy || 'ma_cross',
+        strategy: params.strategy || 'ma_trend',
         config: params.config || {},
-        train_days: params.trainDays || 120,
-        test_days: params.testDays || 40,
-        step_days: params.stepDays || 40,
+        train_days: params.trainDays,
+        test_days: params.testDays,
+        step_days: params.stepDays,
+        param_grid: params.paramGrid || {},
+        objective: params.objective || 'calmar_ratio',
+        direction: params.direction,
+        min_trades_oos: params.minTradesOos,
       },
     );
     return toCamelCase<Record<string, unknown>>(response.data);

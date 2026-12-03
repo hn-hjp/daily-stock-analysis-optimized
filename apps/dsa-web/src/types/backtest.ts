@@ -57,8 +57,18 @@ export interface PortfolioBacktestRequest {
   code: string;
   startDate: string;
   endDate: string;
-  strategy?: 'buy_and_hold' | 'ma_cross';
+  strategy?: string;
   config?: Record<string, unknown>;
+}
+
+export interface PortfolioWalkForwardRequest extends PortfolioBacktestRequest {
+  trainDays?: number;
+  testDays?: number;
+  stepDays?: number;
+  paramGrid?: Record<string, number[]>;
+  objective?: string;
+  direction?: 'max' | 'min';
+  minTradesOos?: number;
 }
 
 export interface PortfolioBacktestTrade {
@@ -76,6 +86,7 @@ export interface PortfolioBacktestResult {
   able: boolean;
   unableReason?: string | null;
   strategy?: string;
+  costProfile?: string | null;
   requestedRange?: string[];
   summary: Record<string, number | null> | null;
   trades: PortfolioBacktestTrade[];

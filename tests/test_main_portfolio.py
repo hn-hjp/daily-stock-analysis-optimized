@@ -162,6 +162,9 @@ class MainPortfolioTest(unittest.TestCase):
             "_compute_trading_day_filter",
             side_effect=AssertionError("empty STOCK_LIST must fail before trading-day filter"),
         ), patch(
+            "src.services.portfolio_holdings_service.held_watchlist_codes",
+            return_value=[],
+        ), patch(
             "src.core.market_review.run_market_review",
         ), patch(
             "src.core.pipeline.StockAnalysisPipeline",

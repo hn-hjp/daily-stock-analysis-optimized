@@ -13,6 +13,7 @@ const {
   getHotspotDetail,
   getHotspots,
   getStrategies,
+  getStrategyLoadErrors,
   getScreenTask,
   navigate,
   resetLastScreenResult,
@@ -52,6 +53,7 @@ const {
     getHotspotDetail: vi.fn(),
     getHotspots: vi.fn(),
     getStrategies: vi.fn(),
+    getStrategyLoadErrors: vi.fn(async () => ({ count: 0, errors: [], strategiesDir: '' })),
     getScreenTask,
     navigate: vi.fn(),
     resetLastScreenResult: () => {
@@ -79,6 +81,12 @@ vi.mock('../../api/screening', () => ({
     getHistory: (payload: unknown) => getHistory(payload),
     getRun: (runId: string) => getRun(runId),
     getStrategies: () => getStrategies(),
+    getStrategyLoadErrors: () => getStrategyLoadErrors(),
+    validateStrategy: vi.fn(async () => ({ ok: true, issues: [], strategy: null })),
+    getCustomStrategy: vi.fn(),
+    createStrategy: vi.fn(),
+    updateStrategy: vi.fn(),
+    deleteStrategy: vi.fn(),
     getScreenTask: (taskId: string) => getScreenTask(taskId),
     screen: (payload: unknown) => screenStocks(payload),
     startScreen: (payload: unknown) => startScreenTask(payload),
@@ -121,6 +129,7 @@ describe('StockScreeningPage', () => {
     getHotspotDetail.mockReset();
     getHotspots.mockReset();
     getStrategies.mockReset();
+    getStrategyLoadErrors.mockResolvedValue({ count: 0, errors: [], strategiesDir: '' });
     getScreenTask.mockClear();
     navigate.mockReset();
     resetLastScreenResult();

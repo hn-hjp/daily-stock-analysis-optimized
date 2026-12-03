@@ -43,7 +43,7 @@ from src.services.screening.scorer import (
 )
 from src.services.screening.selection_variant import apply_seeded_selection_variant
 from src.services.screening.snapshot import fetch_snapshot_with_fallback
-from src.services.screening.strategy import load_all_strategies
+from src.services.screening.strategy import load_all_strategies_merged
 
 logger = logging.getLogger(__name__)
 
@@ -119,7 +119,7 @@ def screen(
     degradation: list[str] = []
 
     # 1. Load strategy
-    strategies = load_all_strategies(config.strategies_dir)
+    strategies = load_all_strategies_merged(config.strategies_dir, config.custom_strategies_dir)
     if strategy not in strategies:
         available = ", ".join(strategies.keys()) or "(none)"
         raise ValueError(f"Strategy '{strategy}' not found. Available: {available}")

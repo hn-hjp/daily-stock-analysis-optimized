@@ -31,6 +31,13 @@ class HardFilterConfig:
     signal_score_min: int | None = None
     macd_status_whitelist: list[str] | None = None
     rsi_status_whitelist: list[str] | None = None
+    require_macd_golden_cross: bool = False
+    require_dif_above_zero: bool = False
+    require_macd_hist_above_ma5: bool = False
+    require_price_new_low: bool = False
+    require_dif_not_new_low: bool = False
+    require_dif_below_zero: bool = False
+    require_macd_hist_below_ma5: bool = False
     breakout_20d_pct_min: float | None = None
     breakout_20d_pct_max: float | None = None
     range_20d_pct_max: float | None = None
@@ -110,6 +117,8 @@ class StrategyInfo:
     factor_weights: dict[str, float] = field(default_factory=dict)
     profile_keys: dict[str, list[str]] = field(default_factory=dict)
     style: dict[str, object] = field(default_factory=dict)
+    source: str = "builtin"
+    yaml: str = ""
 
 
 @dataclass

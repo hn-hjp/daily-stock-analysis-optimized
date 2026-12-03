@@ -44,6 +44,7 @@ import { useUiLanguage } from '../contexts/UiLanguageContext';
 import type { UiLanguage } from '../i18n/uiText';
 import { SCREENING_TEXT, screeningText, type ScreeningTextKey } from '../locales/screening';
 import { AppPage, Button, InlineAlert, Select } from '../components/common';
+import { StrategyEditorDrawer } from '../components/screening/StrategyEditorDrawer';
 
 const MARKET_IDS = ['cn'];
 const SCREEN_TASK_STORAGE_KEY = 'dsa.screening.activeScreenTask.v1';
@@ -916,6 +917,8 @@ const StockScreeningPage: React.FC = () => {
   const [market, setMarket] = useState(restoredTask?.market || 'cn');
   const [strategy, setStrategy] = useState(restoredTask?.strategy || 'dual_low');
   const [strategies, setStrategies] = useState<ScreeningStrategy[]>([]);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingStrategy, setEditingStrategy] = useState<ScreeningStrategy | null>(null);
   const [maxResults, setMaxResults] = useState(restoredTask?.maxResults || 3);
   const [candidates, setCandidates] = useState<ScreeningCandidate[]>([]);
   const [hotspots, setHotspots] = useState<ScreeningHotspot[]>([]);
@@ -1154,6 +1157,28 @@ const StockScreeningPage: React.FC = () => {
       setLoadingStrategies(false);
     }
   }, [setStrategyLoadError]);
+
+  const handleOpenCreateStrategy = useCallback(() => {
+    setEditingStrategy(null);
+    setEditorOpen(true);
+  }, []);
+
+  const handleOpenEditStrategy = useCallback((strategy: ScreeningStrategy) => {
+    setEditingStrategy(strategy);
+    setEditorOpen(true);
+  }, []);
+
+  const handleStrategySaved = useCallback((name: string) => {
+    setTaskMessage((language) => SCREENING_TEXT[language].strategySaved);
+    void loadStrategies().then(() => setStrategy(name));
+  }, [loadStrategies, setTaskMessage]);
+
+  const handleStrategyDeleted = useCallback((name: string) => {
+    setTaskMessage((language) => SCREENING_TEXT[language].strategyDeleted);
+    void loadStrategies().then(() => {
+      setStrategy((current) => (current === name ? '' : current));
+    });
+  }, [loadStrategies, setTaskMessage]);
 
   const loadHotspots = useCallback(async (refresh = false) => {
     setLoadingHotspots(true);
@@ -1867,7 +1892,12 @@ const StockScreeningPage: React.FC = () => {
           </label>
 
           <div className="space-y-2 text-xs font-medium text-secondary-text">
-            <label htmlFor="screening-strategy">{copy.strategy}</label>
+            <div className="flex items-center justify-between">
+              <label htmlFor="screening-strategy">{copy.strategy}</label>
+              <Button variant="ghost" size="xsm" disabled={loading || loadingStrategies} onClick={handleOpenCreateStrategy}>
+                + {copy.newStrategy}
+              </Button>
+            </div>
             <Select
               id="screening-strategy"
               value={selectedStrategy ? strategy : CUSTOM_STRATEGY_OPTION_VALUE}
@@ -1925,10 +1955,17 @@ const StockScreeningPage: React.FC = () => {
           </Button>
         </div>
 
-        <div className="mt-3 rounded-xl border border-border/75 bg-surface/55 px-3 py-2 text-xs leading-5 text-secondary-text">
-          {strategyLoadError
-            ? strategyLoadError
-            : selectedStrategy?.description || copy.strategyHint}
+        <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-border/75 bg-surface/55 px-3 py-2 text-xs leading-5 text-secondary-text">
+          <div>
+            {strategyLoadError
+              ? strategyLoadError
+              : selectedStrategy?.description || copy.strategyHint}
+          </div>
+          {selectedStrategy?.source === 'custom' ? (
+            <Button variant="outline" size="sm" className="shrink-0" onClick={() => handleOpenEditStrategy(selectedStrategy)}>
+              {copy.editStrategy}
+            </Button>
+          ) : null}
         </div>
         {strategyFileErrors.length > 0 ? (
           <div className="mt-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-xs leading-5 text-warning">
@@ -2269,6 +2306,15 @@ const StockScreeningPage: React.FC = () => {
           </div>
         )}
       </section>
+
+      <StrategyEditorDrawer
+        isOpen={editorOpen}
+        onClose={() => setEditorOpen(false)}
+        language={language}
+        editing={editingStrategy}
+        onSaved={handleStrategySaved}
+        onDeleted={handleStrategyDeleted}
+      />
     </AppPage>
   );
 };

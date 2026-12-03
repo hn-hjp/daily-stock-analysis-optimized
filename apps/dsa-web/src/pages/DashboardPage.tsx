@@ -309,7 +309,7 @@ export function DashboardPage() {
                     ? 'border-success/40 bg-success/10 text-success'
                     : 'border-border/60 bg-elevated/60 text-secondary-text',
                 )}
-                title={
+                aria-label={
                   data.quoteStatus.monitor.lastError
                     ? `最近错误：${data.quoteStatus.monitor.lastError}`
                     : `行情时间 ${data.quoteStatus.monitor.marketTime ?? '-'} · 轮询 ${data.quoteStatus.monitor.polls ?? 0} 次`

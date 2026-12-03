@@ -22,10 +22,18 @@ from api.v1.schemas.backtest import (
 )
 from api.v1.schemas.common import ErrorResponse
 from src.core.portfolio_backtest import BacktestConfig, PortfolioBar, PortfolioBacktestEngine
-from src.core.portfolio_walkforward import run_walkforward
+from src.core.portfolio_walkforward import (
+    PRIMARY_OBJECTIVES,
+    run_walkforward,
+)
 from src.services.backtest_evidence_service import BacktestEvidenceService
 from src.services.backtest_service import BacktestService
-from src.services.portfolio_backtest_service import STRATEGIES, PortfolioBacktestService
+from src.services.portfolio_backtest_service import (
+    COST_PROFILES,
+    STRATEGIES,
+    STRATEGY_SPECS,
+    PortfolioBacktestService,
+)
 from src.services.portfolio_guardian_service import PortfolioGuardianService
 from src.storage import DatabaseManager
 
@@ -60,7 +68,7 @@ class PortfolioBacktestFromDbRequest(BaseModel):
     code: str = Field(..., min_length=1, max_length=16)
     start_date: date
     end_date: date
-    strategy: str = "buy_and_hold"
+    strategy: Optional[str] = None
     config: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -68,14 +76,15 @@ class PortfolioWalkForwardRequest(BaseModel):
     code: str = Field(..., min_length=1, max_length=16)
     start_date: date
     end_date: date
-    strategy: str = "ma_cross"
-    train_days: int = Field(120, ge=1, le=2000)
-    test_days: int = Field(40, ge=1, le=1000)
-    step_days: int = Field(40, ge=1, le=1000)
+    strategy: Optional[str] = None
+    train_days: Optional[int] = Field(None, ge=1, le=2000)
+    test_days: Optional[int] = Field(None, ge=1, le=1000)
+    step_days: Optional[int] = Field(None, ge=1, le=1000)
     param_grid: Dict[str, List[Any]] = Field(default_factory=dict)
     config: Dict[str, Any] = Field(default_factory=dict)
-    objective: str = "total_return_pct"
-    min_trades_oos: int = Field(1, ge=0, le=10000)
+    objective: Optional[str] = None
+    direction: Optional[str] = None
+    min_trades_oos: Optional[int] = Field(None, ge=0, le=10000)
 
 
 class PortfolioGuardianRequest(BaseModel):
@@ -217,6 +226,45 @@ def run_portfolio_backtest(payload: PortfolioBacktestRequest) -> Dict[str, Any]:
     )
 
 
+@router.get(
+    "/portfolio/strategies",
+    summary="回测策略与参数元数据",
+    description="Built-in strategies, parameter bounds, cost profiles and tuned walk-forward defaults.",
+)
+def list_portfolio_strategies() -> Dict[str, Any]:
+    from src.config import get_config
+
+    cfg = get_config()
+    defaults = PortfolioBacktestService.default_settings()
+    return {
+        "default_strategy": defaults["strategy"],
+        "strategies": [
+            {"id": strategy_id, **spec}
+            for strategy_id, spec in STRATEGY_SPECS.items()
+        ],
+        "cost_profiles": [
+            {"id": profile_id, **rates}
+            for profile_id, rates in COST_PROFILES.items()
+        ],
+        "objectives": [
+            {"id": objective, "direction": direction}
+            for objective, direction in PRIMARY_OBJECTIVES.items()
+        ],
+        "walkforward_defaults": {
+            "train_days": int(getattr(cfg, "portfolio_backtest_wf_train_days", 252)),
+            "test_days": int(getattr(cfg, "portfolio_backtest_wf_test_days", 126)),
+            "step_days": int(getattr(cfg, "portfolio_backtest_wf_step_days", 126)),
+            "min_trades_oos": int(getattr(cfg, "portfolio_backtest_wf_min_trades_oos", 1)),
+            "objective": str(getattr(cfg, "portfolio_backtest_wf_objective", "calmar_ratio")),
+        },
+        "defaults": defaults,
+        "limitations": [
+            "结果是参数敏感性评估，不是收益承诺；单一标的回测不能代表组合表现。",
+            "止损/止盈按收盘触发、次日开盘成交，无法消除跳空缺口。",
+        ],
+    }
+
+
 @router.post(
     "/portfolio/run-from-db",
     summary="可执行策略回测（读取本地 stock_daily，只读）",
@@ -230,12 +278,14 @@ def run_portfolio_backtest_from_db(
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> Dict[str, Any]:
     _require_portfolio_backtest_enabled()
+    service = PortfolioBacktestService(db_manager)
+    strategy = payload.strategy or service.default_settings()["strategy"]
     try:
-        return PortfolioBacktestService(db_manager).run_from_db(
+        return service.run_from_db(
             code=payload.code,
             start_date=payload.start_date,
             end_date=payload.end_date,
-            strategy=payload.strategy,
+            strategy=strategy,
             config=payload.config,
         )
     except ValueError as exc:
@@ -267,20 +317,43 @@ def run_portfolio_walk_forward(
     db_manager: DatabaseManager = Depends(get_database_manager),
 ) -> Dict[str, Any]:
     _require_portfolio_backtest_enabled()
+    from src.config import get_config
+
+    cfg = get_config()
+    service = PortfolioBacktestService(db_manager)
+    strategy = payload.strategy or service.default_settings()["strategy"]
+    train_days = payload.train_days or int(
+        getattr(cfg, "portfolio_backtest_wf_train_days", 252)
+    )
+    test_days = payload.test_days or int(
+        getattr(cfg, "portfolio_backtest_wf_test_days", 126)
+    )
+    step_days = payload.step_days or int(
+        getattr(cfg, "portfolio_backtest_wf_step_days", 126)
+    )
+    objective = payload.objective or str(
+        getattr(cfg, "portfolio_backtest_wf_objective", "calmar_ratio")
+    )
+    min_trades_oos = (
+        payload.min_trades_oos
+        if payload.min_trades_oos is not None
+        else int(getattr(cfg, "portfolio_backtest_wf_min_trades_oos", 1))
+    )
     try:
         return run_walkforward(
-            PortfolioBacktestService(db_manager),
+            service,
             code=payload.code,
             start_date=payload.start_date,
             end_date=payload.end_date,
-            strategy=payload.strategy,
-            train_days=payload.train_days,
-            test_days=payload.test_days,
-            step_days=payload.step_days,
+            strategy=strategy,
+            train_days=train_days,
+            test_days=test_days,
+            step_days=step_days,
             param_grid=payload.param_grid,
             base_config=payload.config,
-            objective=payload.objective,
-            min_trades_oos=payload.min_trades_oos,
+            objective=objective,
+            direction=payload.direction,
+            min_trades_oos=min_trades_oos,
         )
     except ValueError as exc:
         raise HTTPException(

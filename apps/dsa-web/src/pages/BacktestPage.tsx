@@ -303,8 +303,18 @@ const PortfolioBacktestCard: React.FC<{ language: UiLanguage }> = ({ language })
   const today = new Date().toISOString().slice(0, 10);
   const yearAgo = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
   const [code, setCode] = useState('000338');
-  const [strategy, setStrategy] = useState<'buy_and_hold' | 'ma_cross'>('buy_and_hold');
+  const [strategy, setStrategy] = useState('ma_trend');
   const [initialCash, setInitialCash] = useState('100000');
+  const [fastMa, setFastMa] = useState('20');
+  const [slowMa, setSlowMa] = useState('120');
+  const [trendMa, setTrendMa] = useState('200');
+  const [rsiPeriod, setRsiPeriod] = useState('14');
+  const [rsiOversold, setRsiOversold] = useState('30');
+  const [rsiOverbought, setRsiOverbought] = useState('70');
+  const [costProfile, setCostProfile] = useState('cn_2023');
+  const [stopLossPct, setStopLossPct] = useState('0');
+  const [takeProfitPct, setTakeProfitPct] = useState('0');
+  const [objective, setObjective] = useState('calmar_ratio');
   const [startDate, setStartDate] = useState(yearAgo);
   const [endDate, setEndDate] = useState(today);
   const [result, setResult] = useState<PortfolioBacktestResult | null>(null);
@@ -313,6 +323,28 @@ const PortfolioBacktestCard: React.FC<{ language: UiLanguage }> = ({ language })
   const [walkForward, setWalkForward] = useState<Record<string, unknown> | null>(null);
   const [guardian, setGuardian] = useState<Record<string, unknown> | null>(null);
   const [validationLoading, setValidationLoading] = useState(false);
+
+  const buildConfig = () => {
+    const config: Record<string, unknown> = {
+      initial_cash: Number(initialCash) || 100000,
+      cost_profile: costProfile,
+      stop_loss_pct: Number(stopLossPct) || 0,
+      take_profit_pct: Number(takeProfitPct) || 0,
+    };
+    if (strategy === 'ma_cross' || strategy === 'ma_trend') {
+      config.fast = Number(fastMa) || 20;
+      config.slow = Number(slowMa) || 120;
+    }
+    if (strategy === 'ma_trend') {
+      config.trend = Number(trendMa) || 200;
+    }
+    if (strategy === 'rsi_reversion') {
+      config.period = Number(rsiPeriod) || 14;
+      config.oversold = Number(rsiOversold) || 30;
+      config.overbought = Number(rsiOverbought) || 70;
+    }
+    return config;
+  };
 
   const handleWalkForward = async () => {
     setValidationLoading(true);
@@ -323,8 +355,9 @@ const PortfolioBacktestCard: React.FC<{ language: UiLanguage }> = ({ language })
           code,
           startDate,
           endDate,
-          strategy: 'ma_cross',
-          config: { initial_cash: Number(initialCash) || 100000 },
+          strategy,
+          config: buildConfig(),
+          objective,
         }),
       );
     } catch (err) {
@@ -344,7 +377,7 @@ const PortfolioBacktestCard: React.FC<{ language: UiLanguage }> = ({ language })
           startDate,
           endDate,
           strategy,
-          config: { initial_cash: Number(initialCash) || 100000 },
+          config: buildConfig(),
         }),
       );
     } catch (err) {
@@ -363,7 +396,7 @@ const PortfolioBacktestCard: React.FC<{ language: UiLanguage }> = ({ language })
         startDate,
         endDate,
         strategy,
-        config: { initial_cash: Number(initialCash) || 100000 },
+        config: buildConfig(),
       });
       setResult(value);
     } catch (err) {
@@ -379,6 +412,9 @@ const PortfolioBacktestCard: React.FC<{ language: UiLanguage }> = ({ language })
         [language === 'zh' ? '总收益' : 'Total return', `${Number(summary.totalReturnPct ?? 0).toFixed(2)}%`],
         [language === 'zh' ? '年化 CAGR' : 'CAGR', summary.cagrPct == null ? '--' : `${Number(summary.cagrPct).toFixed(2)}%`],
         ['Sharpe', summary.sharpeRatio == null ? '--' : Number(summary.sharpeRatio).toFixed(3)],
+        ['Sortino', summary.sortinoRatio == null ? '--' : Number(summary.sortinoRatio).toFixed(3)],
+        ['Calmar', summary.calmarRatio == null ? '--' : Number(summary.calmarRatio).toFixed(3)],
+        [language === 'zh' ? '盈亏比' : 'Profit factor', summary.profitFactor == null ? '--' : Number(summary.profitFactor).toFixed(2)],
         [language === 'zh' ? '最大回撤' : 'Max drawdown', `${Number(summary.maxDrawdownPct ?? 0).toFixed(2)}%`],
         [language === 'zh' ? '期末权益' : 'Final equity', Number(summary.finalEquity ?? 0).toFixed(2)],
         [language === 'zh' ? '成交 / 被拒' : 'Fills / rejected', `${Number(summary.tradeCount ?? 0)} / ${Number(summary.rejectedOrderCount ?? 0)}`],
@@ -407,16 +443,80 @@ const PortfolioBacktestCard: React.FC<{ language: UiLanguage }> = ({ language })
           {language === 'zh' ? '策略' : 'Strategy'}
           <select
             value={strategy}
-            onChange={(e) => setStrategy(e.target.value as 'buy_and_hold' | 'ma_cross')}
-            className={`${BACKTEST_COMPACT_INPUT_CLASS} w-36`}
+            onChange={(e) => setStrategy(e.target.value)}
+            className={`${BACKTEST_COMPACT_INPUT_CLASS} w-44`}
           >
-            <option value="buy_and_hold">{language === 'zh' ? '买入持有' : 'Buy & hold'}</option>
-            <option value="ma_cross">{language === 'zh' ? 'MA5/MA20 金叉死叉' : 'MA5/MA20 cross'}</option>
+            <option value="buy_and_hold">{language === 'zh' ? '买入持有（基准）' : 'Buy & hold (baseline)'}</option>
+            <option value="ma_cross">{language === 'zh' ? 'MA20/120 金叉死叉' : 'MA20/120 cross'}</option>
+            <option value="ma_trend">{language === 'zh' ? 'MA20/120 + 200 日趋势' : 'MA20/120 + 200d trend'}</option>
+            <option value="rsi_reversion">{language === 'zh' ? 'RSI(14) 30/70 回归' : 'RSI(14) 30/70 reversion'}</option>
           </select>
         </label>
         <label className="space-y-1 text-xs text-secondary-text">
           {language === 'zh' ? '初始资金' : 'Initial cash'}
           <input value={initialCash} onChange={(e) => setInitialCash(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-32`} />
+        </label>
+        {(strategy === 'ma_cross' || strategy === 'ma_trend') && (
+          <>
+            <label className="space-y-1 text-xs text-secondary-text">
+              {language === 'zh' ? '快线' : 'Fast MA'}
+              <input value={fastMa} onChange={(e) => setFastMa(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-20`} />
+            </label>
+            <label className="space-y-1 text-xs text-secondary-text">
+              {language === 'zh' ? '慢线' : 'Slow MA'}
+              <input value={slowMa} onChange={(e) => setSlowMa(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-20`} />
+            </label>
+          </>
+        )}
+        {strategy === 'ma_trend' && (
+          <label className="space-y-1 text-xs text-secondary-text">
+            {language === 'zh' ? '趋势线' : 'Trend MA'}
+            <input value={trendMa} onChange={(e) => setTrendMa(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-20`} />
+          </label>
+        )}
+        {strategy === 'rsi_reversion' && (
+          <>
+            <label className="space-y-1 text-xs text-secondary-text">
+              {language === 'zh' ? 'RSI 周期' : 'RSI period'}
+              <input value={rsiPeriod} onChange={(e) => setRsiPeriod(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-20`} />
+            </label>
+            <label className="space-y-1 text-xs text-secondary-text">
+              {language === 'zh' ? '超卖' : 'Oversold'}
+              <input value={rsiOversold} onChange={(e) => setRsiOversold(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-20`} />
+            </label>
+            <label className="space-y-1 text-xs text-secondary-text">
+              {language === 'zh' ? '超买' : 'Overbought'}
+              <input value={rsiOverbought} onChange={(e) => setRsiOverbought(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-20`} />
+            </label>
+          </>
+        )}
+        <label className="space-y-1 text-xs text-secondary-text">
+          {language === 'zh' ? '费用档' : 'Costs'}
+          <select value={costProfile} onChange={(e) => setCostProfile(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-40`}>
+            <option value="cn_2023">{language === 'zh' ? 'A股 2023 后' : 'CN 2023+'}</option>
+            <option value="cn_conservative">{language === 'zh' ? 'A股保守' : 'CN conservative'}</option>
+            <option value="zero">{language === 'zh' ? '零费用' : 'Zero fees'}</option>
+          </select>
+        </label>
+        <label className="space-y-1 text-xs text-secondary-text">
+          {language === 'zh' ? '止损 %' : 'Stop loss %'}
+          <input value={stopLossPct} onChange={(e) => setStopLossPct(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-20`} />
+        </label>
+        <label className="space-y-1 text-xs text-secondary-text">
+          {language === 'zh' ? '止盈 %' : 'Take profit %'}
+          <input value={takeProfitPct} onChange={(e) => setTakeProfitPct(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-20`} />
+        </label>
+        <label className="space-y-1 text-xs text-secondary-text">
+          {language === 'zh' ? 'Walk-forward 目标' : 'Walk-forward objective'}
+          <select value={objective} onChange={(e) => setObjective(e.target.value)} className={`${BACKTEST_COMPACT_INPUT_CLASS} w-40`}>
+            <option value="calmar_ratio">{language === 'zh' ? 'Calmar（推荐）' : 'Calmar (recommended)'}</option>
+            <option value="sharpe_ratio">Sharpe</option>
+            <option value="sortino_ratio">Sortino</option>
+            <option value="cagr_pct">{language === 'zh' ? '年化收益' : 'CAGR'}</option>
+            <option value="total_return_pct">{language === 'zh' ? '累计收益' : 'Total return'}</option>
+            <option value="max_drawdown_pct">{language === 'zh' ? '最大回撤' : 'Max drawdown'}</option>
+            <option value="profit_factor">{language === 'zh' ? '盈亏比' : 'Profit factor'}</option>
+          </select>
         </label>
         <label className="space-y-1 text-xs text-secondary-text">
           {language === 'zh' ? '开始' : 'From'}

@@ -90,7 +90,7 @@ def to_thscode(code: str) -> str:
         return f"{digits}.BJ"
     if digits[0] in ("6", "5", "9"):
         return f"{digits}.SH"
-    if digits[0] in ("0", "3", "2"):
+    if digits[0] in ("0", "1", "3", "2"):
         return f"{digits}.SZ"
     if digits[0] in ("4", "8"):
         return f"{digits}.BJ"

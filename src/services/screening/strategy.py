@@ -316,6 +316,95 @@ def get_strategy_load_errors(strategies_dir: Path | None = None) -> list[dict[st
     return list(cached[2]) if cached else []
 
 
+# ---------------------------------------------------------------------------
+# Merged catalog: built-in strategies + user-authored custom strategies.
+# Custom YAMLs override built-ins with the same ``name``; built-in files stay
+# read-only and are never modified through the custom store.
+# ---------------------------------------------------------------------------
+_MERGED_CACHE: dict[
+    tuple[Path, Path | None],
+    tuple[
+        tuple[Any, ...],
+        dict[str, Strategy],
+        list[dict[str, str]],
+        dict[str, str],
+    ],
+] = {}
+
+
+def _resolve_strategy_dirs(
+    strategies_dir: Path | str | None = None,
+    custom_dir: Path | str | None = None,
+) -> tuple[Path, Path | None]:
+    from src.services.screening.config import Config
+
+    config = Config.from_env()
+    builtin = Path(strategies_dir) if strategies_dir else config.strategies_dir
+    custom = Path(custom_dir) if custom_dir else config.custom_strategies_dir
+    return builtin, (custom if custom is not None else None)
+
+
+def _merged_signature(builtin: Path, custom: Path | None) -> tuple[Any, ...]:
+    signature: list[Any] = [("builtin", _strategy_dir_signature(builtin))]
+    if custom is not None:
+        signature.append(("custom", _strategy_dir_signature(custom)))
+    return tuple(signature)
+
+
+def load_all_strategies_merged(
+    strategies_dir: Path | None = None,
+    custom_dir: Path | None = None,
+) -> dict[str, Strategy]:
+    """Load built-in strategies first, then overlay custom strategies by name."""
+    builtin, custom = _resolve_strategy_dirs(strategies_dir, custom_dir)
+    key = (builtin.resolve(), custom.resolve() if custom is not None else None)
+    signature = _merged_signature(builtin, custom)
+    cached = _MERGED_CACHE.get(key)
+    if cached is not None and cached[0] == signature:
+        return dict(cached[1])
+
+    strategies = load_all_strategies(builtin)
+    errors = list(get_strategy_load_errors(builtin))
+    custom_yaml: dict[str, str] = {}
+    if custom is not None:
+        custom_strategies = load_all_strategies(custom)
+        errors.extend(get_strategy_load_errors(custom))
+        strategies.update(custom_strategies)
+        if custom.is_dir():
+            for filepath in sorted(custom.glob("*.yaml")):
+                try:
+                    custom_yaml[filepath.stem] = filepath.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+
+    _MERGED_CACHE[key] = (signature, dict(strategies), errors, custom_yaml)
+    return dict(strategies)
+
+
+def get_strategy_load_errors_merged(
+    strategies_dir: Path | None = None,
+    custom_dir: Path | None = None,
+) -> list[dict[str, str]]:
+    builtin, custom = _resolve_strategy_dirs(strategies_dir, custom_dir)
+    load_all_strategies_merged(builtin, custom)
+    key = (builtin.resolve(), custom.resolve() if custom is not None else None)
+    cached = _MERGED_CACHE.get(key)
+    return list(cached[2]) if cached else []
+
+
+def list_custom_strategy_yaml(
+    strategies_dir: Path | None = None,
+    custom_dir: Path | None = None,
+) -> dict[str, str]:
+    """Raw YAML text for every custom strategy, keyed by strategy name."""
+    builtin, custom = _resolve_strategy_dirs(strategies_dir, custom_dir)
+    load_all_strategies_merged(builtin, custom)
+    key = (builtin.resolve(), custom.resolve() if custom is not None else None)
+    cached = _MERGED_CACHE.get(key)
+    return dict(cached[3]) if cached else {}
+
+
+
 _VALID_CATEGORIES = frozenset(
     {"framework", "income", "momentum", "quality", "reversal", "trend", "value"}
 )
@@ -387,10 +476,10 @@ def validate_strategy_text(
             }
         )
     if strategies_dir is None:
-        from src.services.screening.config import Config
-
-        strategies_dir = Config.from_env().strategies_dir
-    if strategy.name in load_all_strategies(strategies_dir):
+        existing = load_all_strategies_merged()
+    else:
+        existing = load_all_strategies(strategies_dir)
+    if strategy.name in existing:
         issues.append(
             {
                 "code": "W004",
@@ -435,18 +524,28 @@ def _strategy_dir_signature(strategies_dir: Path) -> tuple[tuple[str, int, int, 
     return tuple(signature)
 
 
-def list_strategies(strategies_dir: Path | None = None) -> list[StrategyInfo]:
+def list_strategies(
+    strategies_dir: Path | None = None,
+    custom_dir: Path | None = None,
+) -> list[StrategyInfo]:
     """List available screening strategies."""
     from src.services.screening.config import Config
     from src.services.screening.filter import requires_daily_features
 
     if strategies_dir is None:
-        strategies_dir = Config.from_env().strategies_dir
+        config = Config.from_env()
+        builtin_dir = config.strategies_dir
+        custom_dir = config.custom_strategies_dir
+        strategies = load_all_strategies_merged(builtin_dir, custom_dir)
+        custom_yaml = list_custom_strategy_yaml(builtin_dir, custom_dir)
+    else:
+        strategies = load_all_strategies(strategies_dir)
+        custom_yaml = {}
 
-    strategies = load_all_strategies(strategies_dir)
     infos: list[StrategyInfo] = []
     for s in strategies.values():
         daily_required = requires_daily_features(s.screening.hard_filters)
+        source = "custom" if s.name in custom_yaml else "builtin"
         infos.append(StrategyInfo(
             name=s.name,
             display_name=s.display_name,
@@ -464,6 +563,8 @@ def list_strategies(strategies_dir: Path | None = None) -> list[StrategyInfo]:
             factor_weights={key: float(value) for key, value in s.screening.factor_weights.items()},
             profile_keys=_strategy_profile_keys(s.screening),
             style=_style_to_dict(s.style),
+            source=source,
+            yaml=custom_yaml.get(s.name, ""),
         ))
     return infos
 
@@ -970,6 +1071,13 @@ def _required_daily_fields(filters_config: HardFilterConfig) -> list[str]:
         ("signal_score", filters_config.signal_score_min is not None),
         ("macd_status", bool(filters_config.macd_status_whitelist)),
         ("rsi_status", bool(filters_config.rsi_status_whitelist)),
+        ("macd_golden_cross", filters_config.require_macd_golden_cross),
+        ("dif_above_zero", filters_config.require_dif_above_zero),
+        ("macd_hist_above_ma5", filters_config.require_macd_hist_above_ma5),
+        ("price_new_low", filters_config.require_price_new_low),
+        ("dif_not_new_low", filters_config.require_dif_not_new_low),
+        ("dif_below_zero", filters_config.require_dif_below_zero),
+        ("macd_hist_below_ma5", filters_config.require_macd_hist_below_ma5),
         (
             "breakout_20d_pct",
             filters_config.breakout_20d_pct_min is not None

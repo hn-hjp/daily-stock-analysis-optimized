@@ -3952,6 +3952,19 @@ class StockAnalysisPipeline:
         if stock_codes is None:
             self.config.refresh_stock_list()
             stock_codes = self.config.stock_list
+            # 自选股只表示"正在观察"；真实持仓即使不在自选中，也应纳入每日分析。
+            # 读取失败时保持原自选列表（fail-open）。
+            if analysis_targets is None:
+                try:
+                    from src.services.portfolio_holdings_service import merge_with_holdings
+
+                    merged = merge_with_holdings(stock_codes)
+                    added = [code for code in merged if code not in stock_codes]
+                    if added:
+                        logger.info("Including held symbols in daily analysis: %s", ", ".join(added))
+                    stock_codes = merged
+                except Exception as exc:  # noqa: BLE001 - fail-open
+                    logger.warning("Unable to merge portfolio holdings into analysis pool: %s", exc)
         
         if not stock_codes:
             logger.error("Watchlist not configured; please set STOCK_LIST in .env")
