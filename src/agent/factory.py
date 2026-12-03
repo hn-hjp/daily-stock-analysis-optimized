@@ -347,7 +347,7 @@ def reset_tool_registry() -> None:
         _CACHED_TIMEOUT_MAP = None
 
 
-def _build_tool_registry(category_timeout_map):
+def _build_tool_registry(category_timeout_map, config=None):
     """Construct and populate a :class:`ToolRegistry` from the tool modules.
 
     Extracted from :func:`get_tool_registry` so the (potentially heavy) tool
@@ -362,6 +362,7 @@ def _build_tool_registry(category_timeout_map):
     from src.agent.tools.market_tools import ALL_MARKET_TOOLS
     from src.agent.tools.backtest_tools import ALL_BACKTEST_TOOLS
     from src.agent.tools.fxmacrodata_tools import ALL_FXMACRODATA_TOOLS
+    from src.agent.tools.miaoxiang_mcp_tools import get_miaoxiang_mcp_tools
 
     registry = ToolRegistry(category_timeout_map=category_timeout_map or None)
     for tool_fn in (
@@ -373,6 +374,11 @@ def _build_tool_registry(category_timeout_map):
         + ALL_FXMACRODATA_TOOLS
     ):
         registry.register(tool_fn)
+    mx_tools = get_miaoxiang_mcp_tools(config) if config is not None else []
+    for tool_fn in mx_tools:
+        registry.register(tool_fn)
+    if mx_tools:
+        logger.info("[AgentFactory] Registered %d Miaoxiang MCP tools", len(mx_tools))
     return registry
 
 
@@ -422,7 +428,7 @@ def get_tool_registry(config=None):
             return _TOOL_REGISTRY
 
     # Build *outside* the lock (see ``_build_tool_registry`` rationale above).
-    registry = _build_tool_registry(category_timeout_map)
+    registry = _build_tool_registry(category_timeout_map, config=config)
     with _tool_registry_lock:
         # Re-check under the lock: another thread may have installed an
         # equivalent registry while we were importing the tool modules.

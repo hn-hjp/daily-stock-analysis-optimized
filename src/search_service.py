@@ -18,7 +18,7 @@ import threading
 import time
 import unicodedata
 from abc import ABC, abstractmethod
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from concurrent.futures import CancelledError, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -41,7 +41,11 @@ from src.config import (
     normalize_news_strategy_profile,
     resolve_news_window_days,
 )
-from src.core.stock_execution_context import get_current_stock_cancellation, raise_if_stock_cancelled
+from src.core.stock_execution_context import (
+    get_current_stock_cancellation,
+    raise_if_stock_cancelled,
+    stock_child_thread_pool,
+)
 from src.data.stock_mapping import (
     canonicalize_foreign_stock_code,
     foreign_stock_english_aliases,
@@ -784,6 +788,116 @@ class AShareStructuredSearchProvider(BaseSearchProvider):
             days=days,
             stock_code=stock_code,
             stock_name=stock_name,
+        )
+
+
+class MiaoxiangMcpNewsProvider(BaseSearchProvider):
+    """News/announcement provider backed by the Miaoxiang MCP server.
+
+    The MCP tools accept a natural-language query and return a tabular
+    ``columns/items`` payload.  This adapter maps that payload into DSA's
+    ``SearchResult`` so the regular news pipeline can use it unchanged.
+    """
+
+    def __init__(self, settings=None):
+        from src.services.mx_mcp_client import resolve_mx_mcp_settings
+
+        self._settings = settings or resolve_mx_mcp_settings()
+        super().__init__(["mx-mcp"], "MiaoxiangMCPNews")
+
+    @property
+    def is_available(self) -> bool:
+        return bool(self._settings and self._settings.available)
+
+    @staticmethod
+    def _table_rows(payload: Any) -> list[dict]:
+        if not isinstance(payload, dict):
+            return []
+        tables = payload.get("data")
+        if not isinstance(tables, list):
+            return []
+        rows: list[dict] = []
+        for table in tables:
+            if not isinstance(table, dict):
+                continue
+            columns = table.get("columns") or []
+            items = table.get("items") or []
+            for item in items:
+                if isinstance(item, dict):
+                    rows.append(item)
+                elif isinstance(item, (list, tuple)):
+                    rows.append(
+                        {
+                            str(columns[i] if i < len(columns) else i): value
+                            for i, value in enumerate(item)
+                        }
+                    )
+        return rows
+
+    @staticmethod
+    def _published_date(row: dict) -> Optional[str]:
+        for key in ("发布时间", "时间", "日期", "publish_time", "publish_time_ms"):
+            value = row.get(key)
+            if value not in (None, ""):
+                return str(value).strip()
+        return None
+
+    def _do_search(
+        self,
+        query: str,
+        api_key: str,
+        max_results: int,
+        days: int = 7,
+        **_: Any,
+    ) -> SearchResponse:
+        from src.services.mx_mcp_client import get_mx_mcp_client
+
+        effective_query = f"{query} 最近{max(1, int(days))}天"
+        tool_name = (
+            "mx_finance_search_notice"
+            if any(keyword in query for keyword in ("公告", "披露", "问询", "年报", "季报", "半年报"))
+            else "mx_finance_search_news"
+        )
+        result = get_mx_mcp_client().call_tool(
+            tool_name,
+            {
+                "query": effective_query,
+                "size": max(1, min(int(max_results), 100)),
+                "chunkType": "chunk",
+            },
+        )
+        if not result.get("ok"):
+            return SearchResponse(
+                query=query,
+                results=[],
+                provider=self.name,
+                success=False,
+                error_message=str(result.get("message") or result.get("error") or "Miaoxiang MCP failed"),
+            )
+
+        rows = self._table_rows(result.get("data"))
+        results: list[SearchResult] = []
+        for row in rows:
+            title = str(row.get("标题") or row.get("title") or "").strip()
+            if not title:
+                continue
+            results.append(
+                SearchResult(
+                    title=title,
+                    snippet=str(row.get("摘要") or row.get("summary") or row.get("内容") or "").strip()[:800],
+                    url=str(row.get("跳转链接") or row.get("url") or "").strip(),
+                    source=str(row.get("来源") or row.get("source") or "东方财富妙想").strip(),
+                    published_date=self._published_date(row),
+                )
+            )
+            if len(results) >= max(1, int(max_results)):
+                break
+
+        return SearchResponse(
+            query=query,
+            results=results,
+            provider=self.name,
+            success=True,
         )
 
 
@@ -2484,6 +2598,10 @@ class SearchService:
     5. 港股/美股自动使用英文搜索关键词
     """
     
+    # 多维度情报检索的并行上限：维度之间相互独立，但需控制对同一批
+    # 搜索引擎的瞬时压力，因此按可用 provider 数量取较小值。
+    INTEL_SEARCH_MAX_CONCURRENCY = 3
+
     # 增强搜索关键词模板（A股 中文）
     ENHANCED_SEARCH_KEYWORDS = [
         "{name} 股票 今日 股价",
@@ -2650,6 +2768,7 @@ class SearchService:
         news_max_age_days: int = 3,
         news_strategy_profile: str = "short",
         a_share_structured_news_enabled: bool = False,
+        mx_mcp_enabled: bool = False,
         news_subject_gate_enabled: bool = False,
     ):
         """
@@ -2667,6 +2786,7 @@ class SearchService:
             news_max_age_days: 新闻最大时效（天）
             news_strategy_profile: 新闻窗口策略档位（ultra_short/short/medium/long）
             a_share_structured_news_enabled: 是否启用 AkShare A 股结构化新闻源
+            mx_mcp_enabled: 是否启用妙想 MCP 新闻源
             news_subject_gate_enabled: 是否对 A 股公司新闻维度启用主体相关性门禁
         """
         self._constructor_kwargs: Dict[str, Any] = {
@@ -2682,6 +2802,7 @@ class SearchService:
             "news_max_age_days": int(news_max_age_days),
             "news_strategy_profile": news_strategy_profile,
             "a_share_structured_news_enabled": bool(a_share_structured_news_enabled),
+            "mx_mcp_enabled": bool(mx_mcp_enabled),
             "news_subject_gate_enabled": bool(news_subject_gate_enabled),
         }
         self._subject_gate_enabled = bool(news_subject_gate_enabled)
@@ -2752,6 +2873,14 @@ class SearchService:
             self.a_share_structured_provider = AShareStructuredSearchProvider()
             self._providers.insert(0, self.a_share_structured_provider)
             logger.info("Configured AkShare A-share structured news provider")
+
+        self.mx_mcp_news_provider: Optional[MiaoxiangMcpNewsProvider] = None
+        if mx_mcp_enabled:
+            mx_provider = MiaoxiangMcpNewsProvider()
+            if mx_provider.is_available:
+                self.mx_mcp_news_provider = mx_provider
+                self._providers.insert(0, mx_provider)
+                logger.info("Configured Miaoxiang MCP news provider")
 
         if not self._providers:
             logger.warning("No search capability configured; news search will be unavailable")
@@ -4962,7 +5091,6 @@ class SearchService:
             {维度名称: SearchResponse} 字典
         """
         results = {}
-        search_count = 0
 
         is_foreign = self._is_foreign_stock(stock_code)
         is_index_etf = self.is_index_or_etf(stock_code, stock_name)
@@ -5098,19 +5226,19 @@ class SearchService:
             provider_max_results,
         )
         
-        # 轮流使用不同的搜索引擎
+        # 轮流使用不同的搜索引擎（先按原顺序分配，再并行执行，保证轮换结果不变）
+        available_providers = [
+            p for p in self._providers
+            if p.is_available and not isinstance(p, AShareStructuredSearchProvider)
+        ]
         provider_index = 0
-        
+        planned_dimensions: List[Tuple[Dict[str, Any], BaseSearchProvider, bool]] = []
+
         for dim in search_dimensions:
-            if search_count >= max_searches:
+            if len(planned_dimensions) >= max(0, int(max_searches)):
                 break
             raise_if_stock_cancelled()
-            
-            # 选择搜索引擎（结构化 A 股源只用于主体事实维度，不参与通用维度轮询）
-            available_providers = [
-                p for p in self._providers
-                if p.is_available and not isinstance(p, AShareStructuredSearchProvider)
-            ]
+
             structured_eligible = bool(
                 self.a_share_structured_provider
                 and self._is_a_share_subject(stock_code)
@@ -5119,14 +5247,28 @@ class SearchService:
             if not available_providers and not structured_eligible:
                 break
 
+            if structured_eligible:
+                provider = self.a_share_structured_provider
+            else:
+                provider = available_providers[provider_index % len(available_providers)]
+                provider_index += 1
+            planned_dimensions.append((dim, provider, structured_eligible))
+
+        if not planned_dimensions:
+            return results
+
+        def _run_dimension(
+            dim: Dict[str, Any],
+            provider: BaseSearchProvider,
+            structured_eligible: bool,
+        ) -> SearchResponse:
+            raise_if_stock_cancelled()
             request_days = (
                 self.ANALYTICAL_INTEL_LOOKBACK_DAYS
                 if dim['name'] in self.ANALYTICAL_INTEL_DIMENSIONS
                 else search_days
             )
-
             if structured_eligible:
-                provider = self.a_share_structured_provider
                 response = provider.search(
                     dim['query'],
                     max_results=provider_max_results,
@@ -5134,22 +5276,19 @@ class SearchService:
                     stock_code=stock_code,
                     stock_name=stock_name,
                 )
+            elif isinstance(provider, TavilySearchProvider) and dim.get('tavily_topic'):
+                response = provider.search(
+                    dim['query'],
+                    max_results=provider_max_results,
+                    days=request_days,
+                    topic=dim['tavily_topic'],
+                )
             else:
-                provider = available_providers[provider_index % len(available_providers)]
-                provider_index += 1
-                if isinstance(provider, TavilySearchProvider) and dim.get('tavily_topic'):
-                    response = provider.search(
-                        dim['query'],
-                        max_results=provider_max_results,
-                        days=request_days,
-                        topic=dim['tavily_topic'],
-                    )
-                else:
-                    response = provider.search(
-                        dim['query'],
-                        max_results=provider_max_results,
-                        days=request_days,
-                    )
+                response = provider.search(
+                    dim['query'],
+                    max_results=provider_max_results,
+                    days=request_days,
+                )
 
             logger.info(
                 "[IntelSearch] %s: using %s, request window: last %s day(s)",
@@ -5212,9 +5351,7 @@ class SearchService:
                 filtered_response,
                 max_results=target_per_dimension,
             )
-            results[dim['name']] = filtered_response
-            search_count += 1
-            
+
             if response.success:
                 logger.info(
                     "[IntelSearch] %s: raw=%s, filtered=%s",
@@ -5223,11 +5360,45 @@ class SearchService:
                     len(filtered_response.results),
                 )
             else:
-                logger.warning(f"[IntelSearch] {dim['desc']}: search failed - {response.error_message}")
-            
-            # 短暂延迟避免请求过快
+                logger.warning(
+                    "[IntelSearch] %s: search failed - %s",
+                    dim['desc'],
+                    response.error_message,
+                )
+
+            # 保留原有请求间隔，避免单一 provider 被短时间连续命中。
             time.sleep(0.5)
-        
+            return filtered_response
+
+        max_workers = min(
+            self.INTEL_SEARCH_MAX_CONCURRENCY,
+            len(planned_dimensions),
+            max(1, len(available_providers)),
+        )
+        with stock_child_thread_pool(
+            max_workers=max_workers,
+            thread_name_prefix=f"intel-search-{stock_code or 'stock'}",
+        ) as pool:
+            futures = [
+                (dim, pool.submit(_run_dimension, dim, provider, structured_eligible))
+                for dim, provider, structured_eligible in planned_dimensions
+            ]
+            for dim, future in futures:
+                raise_if_stock_cancelled()
+                try:
+                    filtered_response = future.result()
+                except CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "[IntelSearch] %s: dimension failed - %s: %s",
+                        dim['desc'],
+                        type(exc).__name__,
+                        exc,
+                    )
+                    continue
+                results[dim['name']] = filtered_response
+
         return results
     
     def format_intel_report(self, intel_results: Dict[str, SearchResponse], stock_name: str) -> str:
@@ -5542,6 +5713,10 @@ def get_search_service() -> SearchService:
                     news_strategy_profile=getattr(config, "news_strategy_profile", "short"),
                     a_share_structured_news_enabled=getattr(
                         config, "news_a_share_structured_enabled", True
+                    ),
+                    mx_mcp_enabled=bool(
+                        getattr(config, "mx_mcp_enabled", False)
+                        and getattr(config, "em_api_key", None)
                     ),
                     news_subject_gate_enabled=getattr(
                         config, "news_subject_relevance_gate_enabled", True

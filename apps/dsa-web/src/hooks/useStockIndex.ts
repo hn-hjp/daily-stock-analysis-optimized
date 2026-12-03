@@ -9,6 +9,40 @@ import type { StockIndexItem } from '../types/stockIndex';
 import { loadStockIndex } from '../utils/stockIndexLoader';
 import type { IndexLoadResult } from '../utils/stockIndexLoader';
 
+// The registry is static within the current hour (the loader URL already uses
+// an hourly cache-buster). Sharing one resolved result across hook instances
+// avoids re-downloading and re-parsing the 3.2 MB index every time the user
+// navigates away from and back to the dashboard. Failures are not cached, so
+// a later mount can still retry.
+let cachedResult: IndexLoadResult | null = null;
+let cachedHour = -1;
+let inFlight: Promise<IndexLoadResult> | null = null;
+
+function getStockIndexResult(): Promise<IndexLoadResult> {
+  const hour = Math.floor(Date.now() / 3600000);
+  if (cachedResult && cachedHour === hour) {
+    return Promise.resolve(cachedResult);
+  }
+  if (inFlight) {
+    return inFlight;
+  }
+  inFlight = loadStockIndex().then(
+    (result) => {
+      if (result.loaded) {
+        cachedResult = result;
+        cachedHour = hour;
+      }
+      inFlight = null;
+      return result;
+    },
+    (error: unknown) => {
+      inFlight = null;
+      throw error;
+    },
+  );
+  return inFlight;
+}
+
 export interface UseStockIndexResult {
   /** Stock index data */
   index: StockIndexItem[];
@@ -44,7 +78,7 @@ export function useStockIndex(enabled = true): UseStockIndexResult {
       setLoading(true);
       setError(null);
 
-      const result: IndexLoadResult = await loadStockIndex();
+      const result: IndexLoadResult = await getStockIndexResult();
 
       if (mounted) {
         setIndex(result.data);

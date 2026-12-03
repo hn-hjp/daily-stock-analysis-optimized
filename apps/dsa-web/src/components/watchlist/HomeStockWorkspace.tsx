@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useId, useMemo, useState } from 'react';
+import { memo, useCallback, useId, useMemo, useState } from 'react';
 import {
   ArrowDownWideNarrow,
   CalendarDays,
@@ -266,7 +266,7 @@ const WatchlistRowItem: React.FC<{
   onOpenDetail: (row: HomeWatchlistRow) => void;
   disabled: boolean;
   selected: boolean;
-}> = ({ row, onRemove, onOpenDetail, disabled, selected }) => {
+}> = memo(({ row, onRemove, onOpenDetail, disabled, selected }) => {
   const { t } = useUiLanguage();
   const signalDescriptionId = useId();
   const taskLabel = getTaskStatusLabel(row.activeTask, t);
@@ -403,7 +403,7 @@ const WatchlistRowItem: React.FC<{
       </div>
     </div>
   );
-};
+});
 
 const TodayItem: React.FC<{ item: StockBarItem; onClick: (recordId: number) => void }> = ({ item, onClick }) => {
   const stockName = item.stockName || item.stockCode;
@@ -427,7 +427,7 @@ const TodayItem: React.FC<{ item: StockBarItem; onClick: (recordId: number) => v
   );
 };
 
-export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
+export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = memo(({
   activeTab,
   onTabChange,
   watchlistRows,
@@ -511,7 +511,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
     void onAddToWatchlist(code).then(() => setDraftCode(''));
   };
 
-  const handleWatchlistRowOpen = (row: HomeWatchlistRow) => {
+  const handleWatchlistRowOpen = useCallback((row: HomeWatchlistRow) => {
     if (row.isTodayStatusLoading || row.isTodayStatusUnknown) {
       setWorkspaceNotice({ code: row.code, assetType: row.assetType ?? 'stock' });
       return;
@@ -523,7 +523,12 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
       return;
     }
     setWorkspaceNotice({ code: row.code, assetType: row.assetType ?? 'stock' });
-  };
+  }, [onHistoryItemClick]);
+
+  const handleRemoveFromWatchlist = useCallback(async (code: string) => {
+    setWorkspaceNotice(null);
+    await onRemoveFromWatchlist(code);
+  }, [onRemoveFromWatchlist]);
 
   const renderTabs = (
     <div className="grid grid-cols-4 gap-1 rounded-xl border border-subtle bg-base/40 p-1">
@@ -800,10 +805,7 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
                 <WatchlistRowItem
                   key={row.code}
                   row={row}
-                  onRemove={async (code) => {
-                    setWorkspaceNotice(null);
-                    await onRemoveFromWatchlist(code);
-                  }}
+                  onRemove={handleRemoveFromWatchlist}
                   onOpenDetail={handleWatchlistRowOpen}
                   disabled={watchlistActioning}
                   selected={
@@ -885,6 +887,6 @@ export const HomeStockWorkspace: React.FC<HomeStockWorkspaceProps> = ({
       </ScrollArea>
     </aside>
   );
-};
+});
 
 export default HomeStockWorkspace;

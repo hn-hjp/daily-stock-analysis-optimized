@@ -1,15 +1,35 @@
+// Date/time formatters are created once at module scope. Constructing an
+// Intl.DateTimeFormat instance is comparatively expensive and these helpers
+// are called once per rendered row (watchlist / holdings / today lists), so
+// reusing a single instance removes a repeated main-thread cost without
+// changing any formatted output.
+const DATE_TIME_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+const DATE_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const SHANGHAI_DATE_PARTS_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 export const formatDateTime = (value?: string | null): string => {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
 
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
+  return DATE_TIME_FORMATTER.format(date);
 };
 
 export const formatDate = (value?: string): string => {
@@ -17,11 +37,7 @@ export const formatDate = (value?: string): string => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
 
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date);
+  return DATE_FORMATTER.format(date);
 };
 
 export const toDateInputValue = (date: Date): string => {
@@ -43,12 +59,7 @@ export function shiftDateKey(dateKey: string, days: number): string {
  * unparseable date strings.
  */
 export const formatDateInShanghai = (date: Date = new Date()): string => {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Shanghai',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date);
+  const parts = SHANGHAI_DATE_PARTS_FORMATTER.formatToParts(date);
   const year = parts.find((part) => part.type === 'year')?.value;
   const month = parts.find((part) => part.type === 'month')?.value;
   const day = parts.find((part) => part.type === 'day')?.value;

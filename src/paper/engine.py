@@ -298,7 +298,8 @@ class PaperEngine:
                 orders += len(auto_rules.process_events(data_dir, events, account_id=aid))
         _save_state(data_dir, state)
         # auto_sell 巡检（用最新收盘/盘中价判断浮盈目标，仅挂单不下单）
-        prices = live_prices([r["symbol"] for aid in _accounts() for r in paper.load_positions(data_dir, aid).values()])
+        # load_positions() 返回 {symbol: {...}}，key 即标的代码，value 内不含 symbol 字段。
+        prices = live_prices([sym for aid in _accounts() for sym in paper.load_positions(data_dir, aid).keys()])
         sells = 0
         if prices:
             for aid in _accounts():

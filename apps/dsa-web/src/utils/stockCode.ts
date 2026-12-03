@@ -182,6 +182,46 @@ export function toAssetAwareCodeKey(
   return stockCodeMatchKey(trimmed);
 }
 
+type IndexLookupEntry = {
+  canonical: string;
+  /** Position of the owning registry row; preserves the original match priority. */
+  order: number;
+};
+
+// The registry holds ~31k rows. Building a key -> canonical map once per array
+// turns the per-row linear scan into an O(1) lookup. A WeakMap keyed by the
+// array itself lets the cache be collected together with the loaded data.
+const indexLookupCache = new WeakMap<
+  ReadonlyArray<RegisteredIndexIdentity>,
+  Map<string, IndexLookupEntry>
+>();
+
+function buildIndexLookup(
+  index: ReadonlyArray<RegisteredIndexIdentity>,
+): Map<string, IndexLookupEntry> {
+  const cached = indexLookupCache.get(index);
+  if (cached) return cached;
+
+  const lookup = new Map<string, IndexLookupEntry>();
+  for (let itemIndex = 0; itemIndex < index.length; itemIndex += 1) {
+    const item = index[itemIndex];
+    if (!item || item.assetType !== 'index') continue;
+    const canonical = (item.canonicalCode ?? '').trim().toLowerCase();
+    const candidates = [item.canonicalCode, item.displayCode, ...(item.aliases ?? [])];
+    for (const candidate of candidates) {
+      if (!candidate) continue;
+      const key = candidate.trim().toLowerCase();
+      const existing = lookup.get(key);
+      // The earliest registry row wins, matching the previous nested-loop scan.
+      if (!existing || itemIndex < existing.order) {
+        lookup.set(key, { canonical, order: itemIndex });
+      }
+    }
+  }
+  indexLookupCache.set(index, lookup);
+  return lookup;
+}
+
 /**
  * Registry lookup for raw codes without an asset type. Legacy Shanghai .SS
  * suffixes use the same registered identity as .SH. Returns the matched index
@@ -198,17 +238,16 @@ export function resolveRegisteredIndexCanonical(
   const keys = shanghaiCode
     ? new Set([folded, `${shanghaiCode}.sh`, `sh${shanghaiCode}`])
     : new Set([folded]);
-  for (const item of index) {
-    if (!item || item.assetType !== 'index') continue;
-    const candidates = [item.canonicalCode, item.displayCode, ...(item.aliases ?? [])];
-    for (const candidate of candidates) {
-      if (candidate && keys.has(candidate.trim().toLowerCase())) {
-        const canonical = (item.canonicalCode ?? '').trim();
-        return canonical ? canonical.toLowerCase() : null;
-      }
+
+  const lookup = buildIndexLookup(index);
+  let best: IndexLookupEntry | null = null;
+  for (const key of keys) {
+    const entry = lookup.get(key);
+    if (entry && (!best || entry.order < best.order)) {
+      best = entry;
     }
   }
-  return null;
+  return best ? (best.canonical || null) : null;
 }
 
 /**

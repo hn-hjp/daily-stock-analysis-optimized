@@ -13,6 +13,20 @@ const STOCK_HISTORY_PAGE_SIZE = 20;
 const MARKET_REVIEW_HISTORY_PAGE_SIZE = 10;
 const MARKET_REVIEW_HISTORY_CODE = 'MARKET';
 
+/**
+ * Return true when two stock-bar snapshots are byte-for-byte equivalent.
+ * Keeping the previous array reference when nothing changed prevents the
+ * dashboard's derived maps/rows from being rebuilt on every silent refresh.
+ */
+function sameStockBarItems(left: StockBarItem[], right: StockBarItem[]): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (JSON.stringify(left[index]) !== JSON.stringify(right[index])) return false;
+  }
+  return true;
+}
+
 type SelectionSource = 'manual' | 'autocomplete' | 'import' | 'image';
 
 type FetchHistoryOptions = {
@@ -1078,7 +1092,12 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
       if (requestSeq !== stockBarRequestSeq) {
         return;
       }
-      set({ stockBarItems: response.items, stockBarRefreshFailed: false });
+      const currentStockBarItems = get().stockBarItems;
+      if (sameStockBarItems(currentStockBarItems, response.items)) {
+        set({ stockBarRefreshFailed: false });
+      } else {
+        set({ stockBarItems: response.items, stockBarRefreshFailed: false });
+      }
     } catch {
       if (requestSeq !== stockBarRequestSeq) {
         return;
@@ -1102,7 +1121,12 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
       if (requestSeq !== stockBarRequestSeq) {
         return;
       }
-      set({ stockBarItems: response.items, stockBarRefreshFailed: false });
+      const currentStockBarItems = get().stockBarItems;
+      if (sameStockBarItems(currentStockBarItems, response.items)) {
+        set({ stockBarRefreshFailed: false });
+      } else {
+        set({ stockBarItems: response.items, stockBarRefreshFailed: false });
+      }
     } catch {
       if (requestSeq !== stockBarRequestSeq) {
         return;

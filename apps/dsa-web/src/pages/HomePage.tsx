@@ -75,6 +75,10 @@ const BATCH_ANALYSIS_CHUNK_SIZE = 50;
 const TODAY_ANALYSIS_PAGE_SIZE = 100;
 const WATCHLIST_HISTORY_LOOKUP_CONCURRENCY = 4;
 const TASK_PANEL_COLLAPSED_STORAGE_KEY = 'dsa.home.taskPanelCollapsed';
+// Constructing an Intl.DateTimeFormat for every row/date comparison is a
+// measurable main-thread cost (the Shanghai timezone resolves ICU data each
+// time). Reuse one instance; the formatted output is unchanged.
+const SHANGHAI_DATE_KEY_FORMATTER = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' });
 const SERVER_LOCAL_DATE_TIME_PATTERN = /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
 
 type BatchAnalyzeStatus = {
@@ -135,7 +139,7 @@ function getShanghaiDateKey(value?: string | null): string {
     : trimmed;
   const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(date);
+  return SHANGHAI_DATE_KEY_FORMATTER.format(date);
 }
 
 function getShanghaiTimeValue(value?: string | null): number {
@@ -1571,6 +1575,21 @@ const HomePage: React.FC = () => {
     });
   }, [marketReviewHistoryItems, stockBarItems, t]);
 
+  // Stable callbacks keep HomeStockWorkspace (memoized) from re-rendering the
+  // whole workspace on unrelated dashboard state changes.
+  const handleSidebarTabChange = useCallback((tab: HomeWorkspaceTab) => {
+    setSidebarWorkspaceTab(tab);
+    if (tab === 'holdings') {
+      // Refresh positions when the user enters the holdings tab so an
+      // intraday trade/import shows up without a page reload.
+      setHoldingsRefreshVersion((version) => version + 1);
+    }
+  }, []);
+
+  const handleRefreshHoldings = useCallback(() => {
+    setHoldingsRefreshVersion((version) => version + 1);
+  }, []);
+
   const sidebarContent = useMemo(
     () => (
       <div className="flex h-full min-h-0 flex-col gap-2 overflow-hidden">
@@ -1582,14 +1601,7 @@ const HomePage: React.FC = () => {
         />
         <HomeStockWorkspace
           activeTab={sidebarWorkspaceTab}
-          onTabChange={(tab) => {
-            setSidebarWorkspaceTab(tab);
-            if (tab === 'holdings') {
-              // Refresh positions when the user enters the holdings tab so an
-              // intraday trade/import shows up without a page reload.
-              setHoldingsRefreshVersion((version) => version + 1);
-            }
-          }}
+          onTabChange={handleSidebarTabChange}
           watchlistRows={watchlistRows}
           watchlistLoading={watchlistState.isLoading || !isStockIndexReady}
           watchlistActioning={watchlistState.isActioning}
@@ -1602,7 +1614,7 @@ const HomePage: React.FC = () => {
           holdingsLoading={isLoadingHoldings}
           holdingsLoadError={holdingsLoadError}
           onAnalyzeHoldings={handleAnalyzeHoldings}
-          onRefreshHoldings={() => setHoldingsRefreshVersion((version) => version + 1)}
+          onRefreshHoldings={handleRefreshHoldings}
           isBatchAnalyzing={isBatchAnalyzingWatchlist}
           batchStatus={batchAnalyzeStatus}
           todayItems={todayAnalysisItems}
@@ -1628,7 +1640,9 @@ const HomePage: React.FC = () => {
       handleAnalyzeHoldings,
       handleDeleteStock,
       handleHistoryItemClick,
+      handleRefreshHoldings,
       handleRefreshWatchlist,
+      handleSidebarTabChange,
       handleTaskPanelCollapsedChange,
       holdingsLoadError,
       holdingsRows,

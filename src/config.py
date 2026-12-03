@@ -1025,6 +1025,12 @@ class Config:
     futu_hk_realtime_source_priority: str = "futu,longbridge,akshare,yfinance"
     mx_apikey: Optional[str] = None
     mx_priority: int = 6
+    # === 妙想 MX MCP Server（Streamable HTTP，供 DSA Agent 作为原生工具调用） ===
+    em_api_key: Optional[str] = None
+    mx_mcp_enabled: bool = True
+    mx_mcp_url: str = "https://mxapi.eastmoney.com/mxds/mcp"
+    mx_mcp_timeout_seconds: float = 60.0
+    mx_mcp_cache_ttl_seconds: float = 300.0
     finnhub_api_key: Optional[str] = None
     alphavantage_api_key: Optional[str] = None
     # === 扶摇 / 同花顺官方金融数据 API（P2 同口径跨源校验源） ===
@@ -2015,6 +2021,22 @@ class Config:
             futu_hk_realtime_source_priority=os.getenv('FUTU_HK_REALTIME_SOURCE_PRIORITY', 'futu,longbridge,akshare,yfinance'),
             mx_apikey=os.getenv('MX_APIKEY') or None,
             mx_priority=parse_env_int(os.getenv('MX_PRIORITY'), 6, field_name='MX_PRIORITY', minimum=0),
+            em_api_key=os.getenv('MX_MCP_API_KEY') or os.getenv('EM_API_KEY') or None,
+            mx_mcp_enabled=parse_env_bool(os.getenv('MX_MCP_ENABLED'), default=True),
+            mx_mcp_url=os.getenv('MX_MCP_URL') or 'https://mxapi.eastmoney.com/mxds/mcp',
+            mx_mcp_timeout_seconds=parse_env_float(
+                os.getenv('MX_MCP_TIMEOUT_SECONDS'),
+                60.0,
+                field_name='MX_MCP_TIMEOUT_SECONDS',
+                minimum=5.0,
+            ),
+            mx_mcp_cache_ttl_seconds=parse_env_float(
+                os.getenv('MX_MCP_CACHE_TTL_SECONDS'),
+                300.0,
+                field_name='MX_MCP_CACHE_TTL_SECONDS',
+                minimum=0.0,
+                maximum=3600.0,
+            ),
             finnhub_api_key=os.getenv('FINNHUB_API_KEY') or None,
             alphavantage_api_key=os.getenv('ALPHAVANTAGE_API_KEY') or None,
             fuyao_api_key=os.getenv('FUYAO_API_KEY') or None,

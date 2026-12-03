@@ -324,6 +324,32 @@ _FIELD_HELP_METADATA: Dict[str, Dict[str, Any]] = {
         "examples": ["MX_PRIORITY=6"],
         "docs": _DOC_FULL_GUIDE_DATA_SOURCE,
     },
+    "MX_MCP_API_KEY": {
+        "help_key": "settings.data_source.MX_MCP_API_KEY",
+        "examples": ["MX_MCP_API_KEY=em_your_miaoxiang_mcp_key"],
+        "docs": _DOC_FULL_GUIDE_DATA_SOURCE,
+        "warning_codes": ["secret_value"],
+    },
+    "MX_MCP_ENABLED": {
+        "help_key": "settings.data_source.MX_MCP_ENABLED",
+        "examples": ["MX_MCP_ENABLED=true"],
+        "docs": _DOC_FULL_GUIDE_DATA_SOURCE,
+    },
+    "MX_MCP_URL": {
+        "help_key": "settings.data_source.MX_MCP_URL",
+        "examples": ["MX_MCP_URL=https://mxapi.eastmoney.com/mxds/mcp"],
+        "docs": _DOC_FULL_GUIDE_DATA_SOURCE,
+    },
+    "MX_MCP_TIMEOUT_SECONDS": {
+        "help_key": "settings.data_source.MX_MCP_TIMEOUT_SECONDS",
+        "examples": ["MX_MCP_TIMEOUT_SECONDS=60"],
+        "docs": _DOC_FULL_GUIDE_DATA_SOURCE,
+    },
+    "MX_MCP_CACHE_TTL_SECONDS": {
+        "help_key": "settings.data_source.MX_MCP_CACHE_TTL_SECONDS",
+        "examples": ["MX_MCP_CACHE_TTL_SECONDS=300"],
+        "docs": _DOC_FULL_GUIDE_DATA_SOURCE,
+    },
     "TICKFLOW_KLINE_ADJUST": {
         "help_key": "settings.data_source.TICKFLOW_KLINE_ADJUST",
         "examples": ["TICKFLOW_KLINE_ADJUST=none"],
